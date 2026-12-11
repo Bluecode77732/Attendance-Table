@@ -181,6 +181,7 @@ async function handleTeacher(req: IncomingMessage, res: ServerResponse, url: URL
     case '/api/records/edit': teacher.editRecords(body.date, body.id, body.visits); break;
     case '/api/devices/pair': teacher.openPairing(now); break;
     case '/api/devices/cancel': teacher.closePairing(); break;
+    case '/api/devices/rename': teacher.renameDevice(body.id, body.name); break;
     case '/api/devices/revoke': teacher.revokeDevice(body.id); break;
     case '/api/address/next': teacher.nextAddress(); break;
     case '/api/page/open': teacher.pageOpen(body.pageId); break;

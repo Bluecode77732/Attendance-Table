@@ -50,6 +50,7 @@ let swallowGridClick = false;
 let dialogStudentId = null;
 let slide = '';
 let drawnQrUrl;
+let drawnDeviceIds = null;
 let pastedRows = null;
 let polling = false;
 let toastTimer = null;
@@ -760,7 +761,7 @@ async function applyPaste() {
 
 // 목적: 출석 기기 창(주소, QR, 등록 코드, 기기 목록)을 최신 상태로 그립니다.
 // 이유: 등록 코드는 10분 뒤 사라지고, 기기가 등록되면 목록에 바로 나와야 합니다.
-// 방법: 주소가 바뀐 때만 QR을 다시 그립니다. 등록 코드가 열려 있으면 코드와 남은 분을, 기기마다 이름·등록일·등록 취소 버튼을 보여 줍니다.
+// 방법: 주소가 바뀐 때만 QR을 다시 그립니다. 등록 코드가 열려 있으면 코드와 남은 분을, 기기마다 이름·등록일·이름 수정·등록 취소 버튼을 보여 줍니다. 버튼에는 data-act와 data-id를 둡니다. 기기 목록(id 순서)이 그대로면 줄을 새로 만들지 않고 이름 글자만 바꿉니다. 버튼을 누른 채 있는 사이에 줄을 새로 만들면 누른 버튼과 뗀 버튼이 달라져 브라우저가 click을 보내지 않기 때문입니다(2026-12-11 재현).
 function drawDevices() {
   if (state.kioskUrl !== drawnQrUrl) {
     drawnQrUrl = state.kioskUrl;
@@ -775,21 +776,86 @@ function drawDevices() {
     pairCodeEl.textContent = '';
     pairLeftEl.textContent = '';
   }
+  const text = (d) => `${d.label} (등록일 ${d.pairedOn})`;
+  const ids = state.devices.map((d) => d.id).join(',');
+  if (ids === drawnDeviceIds) {
+    state.devices.forEach((d, i) => {
+      // 이름을 고치는 중인 줄은 글자 칸이 입력칸으로 바뀌어 있어 건너뛴다.
+      const label = deviceListEl.children[i].querySelector('span.grow');
+      if (label) label.textContent = text(d);
+    });
+    return;
+  }
+  drawnDeviceIds = ids;
   deviceListEl.replaceChildren();
   for (const d of state.devices) {
     const item = document.createElement('li');
     const label = document.createElement('span');
     label.className = 'grow';
-    label.textContent = `${d.label} (등록일 ${d.pairedOn})`;
+    label.textContent = text(d);
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.className = 'btn';
+    rename.textContent = '이름 수정';
+    rename.dataset.act = 'rename';
+    rename.dataset.id = String(d.id);
     const revoke = document.createElement('button');
     revoke.type = 'button';
     revoke.className = 'btn danger';
     revoke.textContent = '등록 취소';
+    revoke.dataset.act = 'revoke';
     revoke.dataset.id = String(d.id);
-    revoke.dataset.label = d.label;
-    item.append(label, revoke);
+    item.append(label, rename, revoke);
     deviceListEl.append(item);
   }
+}
+
+// 목적: 출석 기기 창의 버튼(이름 수정, 등록 취소)을 처리합니다.
+// 이유: 등록을 취소하면 그 기기에서 다시 등록해야 하니 확인이 필요합니다.
+// 방법: 이벤트 위임. 이름 수정은 그 줄에 입력칸을 열고, 등록 취소는 confirm 후 보냅니다. 기기 이름은 누른 때의 state에서 찾습니다.
+function onDeviceListClick(event) {
+  const button = event.target.closest('button[data-act]');
+  if (!button) return;
+  const device = state.devices.find((d) => d.id === Number(button.dataset.id));
+  if (!device) return;
+  if (button.dataset.act === 'rename') {
+    editDeviceName(button, device);
+  } else if (confirm(`'${device.label}'의 등록을 취소할까요?\n그 기기에서는 다시 등록 코드를 입력해야 출석할 수 있어요.`)) {
+    act('/api/devices/revoke', { id: device.id });
+  }
+}
+
+// 목적: 출석 기기 이름을 그 자리에서 고치는 입력칸을 엽니다.
+// 이유: 기기가 여러 대면 '기기 1'만으로는 어느 기기인지 알기 어렵습니다. 학원 이름 고치기와 같은 방식이라 따로 배울 것이 없습니다.
+// 방법: 그 줄의 이름 글자를 입력칸으로 바꿉니다. Enter나 포커스를 잃으면 저장, Esc는 취소이고, 한글 조합 중 Enter는 무시합니다. Esc가 창까지 닫지 않게 막습니다. 끝나면 원래 글자로 되돌리고, 이름이 바뀌었을 때만 서버에 보냅니다. 입력 중에는 refreshDialogs가 목록을 다시 그리지 않습니다.
+function editDeviceName(button, device) {
+  const label = button.closest('li').querySelector('span.grow');
+  if (!label) return;
+  const input = document.createElement('input');
+  input.className = 'field grow';
+  input.value = device.label;
+  input.maxLength = NAME_MAX;
+  input.setAttribute('aria-label', `${device.label} 이름`);
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    input.replaceWith(label);
+    const name = input.value.trim();
+    if (save && name !== device.label) act('/api/devices/rename', { id: device.id, name });
+  };
+  input.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      event.preventDefault();
+      finish(event.key === 'Enter');
+      button.focus();
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
+  label.replaceWith(input);
+  input.focus();
+  input.select();
 }
 
 // 목적: 출석 기기 주소를 QR 이미지로 그립니다.
@@ -816,7 +882,7 @@ function refreshDialogs() {
   if (studentDialog.open && !typing(studentDialog)) drawStudentDialog();
   if (classesDialog.open && !typing(classesDialog)) drawClassList();
   if (leftDialog.open) drawLeftList();
-  if (devicesDialog.open) drawDevices();
+  if (devicesDialog.open && !typing(devicesDialog)) drawDevices();
 }
 
 // 목적: 창을 열면서 내용을 먼저 그립니다.
@@ -895,12 +961,7 @@ pasteBox.addEventListener('input', () => {
 document.getElementById('open-devices').addEventListener('click', () => openDialog(devicesDialog, drawDevices));
 document.getElementById('pair-start').addEventListener('click', () => act('/api/devices/pair', {}));
 addrNextBtn.addEventListener('click', () => act('/api/address/next', {}));
-deviceListEl.addEventListener('click', (event) => {
-  const button = event.target.closest('button[data-id]');
-  if (!button) return;
-  if (!confirm(`'${button.dataset.label}'의 등록을 취소할까요?\n그 기기에서는 다시 등록 코드를 입력해야 출석할 수 있어요.`)) return;
-  act('/api/devices/revoke', { id: Number(button.dataset.id) });
-});
+deviceListEl.addEventListener('click', onDeviceListClick);
 // 창을 닫으면 쓰지 않은 등록 코드를 바로 버린다 — TV에 보인 코드가 10분 동안 남지 않게.
 devicesDialog.addEventListener('close', () => {
   if (state && state.pairing) act('/api/devices/cancel', {});

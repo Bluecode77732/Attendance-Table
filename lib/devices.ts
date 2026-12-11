@@ -1,10 +1,11 @@
-// 목적: 출석 기기의 일회용 등록 코드, 기기 등록, 기기 찾기, 등록 취소를 맡습니다.
-// 사용처: lib/teacher.ts(코드 열기, 취소, 목록)와 lib/http.ts(출석 기기 요청)가 불러 씁니다.
+// 목적: 출석 기기의 일회용 등록 코드, 기기 등록, 기기 찾기, 이름 바꾸기, 등록 취소를 맡습니다.
+// 사용처: lib/teacher.ts(코드 열기, 취소, 목록, 이름 바꾸기)와 lib/http.ts(출석 기기 요청)가 불러 씁니다.
 // 근거: 등록된 기기만 출석할 수 있게 하는 규칙(DEC-10)을 server.js를 나누면서 한 파일로 모았습니다(DEC-14).
 
 import crypto from 'node:crypto';
 import { PAIR_CODE_TTL_MS, PAIR_MAX_TRIES, MAX_DEVICES } from './config.ts';
-import { notFound } from './errors.ts';
+import { conflict, notFound } from './errors.ts';
+import { cleanName } from './roster.ts';
 import { getDb, persist } from './store.ts';
 import { localDate } from './time.ts';
 import type { Device, PairResult } from './types.ts';
@@ -85,5 +86,19 @@ export function revokeDevice(id: unknown): void {
   const db = getDb();
   if (!db.devices.some((d) => d.id === id)) throw notFound('해당 출석 기기를 찾을 수 없습니다.');
   db.devices = db.devices.filter((d) => d.id !== id);
+  persist();
+}
+
+// 목적: 출석 기기 이름을 바꿉니다.
+// 이유: 기기가 여러 대면 '기기 1'처럼 번호만으로는 어느 기기인지 알기 어렵습니다. '입구 갤럭시'처럼 바꿔 두면 등록을 취소할 기기를 헷갈리지 않습니다.
+// 방법: id가 없으면 "없음", 이름은 학생 이름과 같은 규칙(cleanName)으로 다듬고, 다른 기기와 겹치면 "상태와 맞지 않음"입니다. 이름이 그대로면 저장하지 않아 같은 요청이 두 번 와도 결과가 같습니다.
+export function renameDevice(id: unknown, name: unknown): void {
+  const db = getDb();
+  const device = db.devices.find((d) => d.id === id);
+  if (!device) throw notFound('해당 출석 기기를 찾을 수 없습니다.');
+  const clean = cleanName(name);
+  if (device.label === clean) return;
+  if (db.devices.some((d) => d.id !== device.id && d.label === clean)) throw conflict('같은 이름의 출석 기기가 이미 있습니다.');
+  device.label = clean;
   persist();
 }

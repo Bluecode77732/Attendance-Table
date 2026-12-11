@@ -14,7 +14,7 @@ import type { Student, TeacherState } from './types.ts';
 
 export { planImport as previewImport } from './roster.ts';
 export { monthRecords, monthCsv, editRecords } from './records.ts';
-export { startPairing as openPairing, cancelPairing as closePairing, revokeDevice } from './devices.ts';
+export { startPairing as openPairing, cancelPairing as closePairing, revokeDevice, renameDevice } from './devices.ts';
 export { nextAddress } from './network.ts';
 
 // 목적: 교사 화면(TV)에 보낼 전체 상태를 만듭니다.

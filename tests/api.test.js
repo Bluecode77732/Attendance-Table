@@ -187,6 +187,24 @@ describe('서버 API', () => {
       await api.teacher('/api/devices/pair', {});
       assert.equal((await api.teacher('/api/devices/cancel', {})).json.pairing, null);
     });
+
+    it('기기 이름을 바꾸고, 겹치거나 빈 이름은 거절하며, 같은 요청을 두 번 보내도 결과가 같아요', async () => {
+      const [first, second] = (await api.teacher('/api/state')).json.devices;
+      const rename = (id, name) => api.teacher('/api/devices/rename', { id, name });
+      const renamed = await rename(first.id, '  입구 갤럭시 ');
+      assert.equal(renamed.status, 200);
+      assert.equal(renamed.json.devices.find((d) => d.id === first.id).label, '입구 갤럭시');
+      const again = await rename(first.id, '입구 갤럭시');
+      assert.equal(again.status, 200);
+      assert.equal(again.json.rev, renamed.json.rev, '이름이 그대로면 저장하지 않아요');
+      assert.equal((await rename(second.id, '입구 갤럭시')).status, 409);
+      assert.equal((await rename(second.id, '   ')).status, 400);
+      assert.equal((await rename(second.id, '가'.repeat(13))).status, 400);
+      assert.equal((await rename(9999, '창가')).status, 404);
+      assert.equal((await api.kiosk('/api/devices/rename', { id: second.id, name: '창가' }, dev2)).status, 403, '출석 기기에서는 이름을 바꿀 수 없어요');
+      assert.equal((await api.teacher('/api/state')).json.devices.find((d) => d.id === second.id).label, second.label);
+      assert.equal((await api.kiosk('/api/kiosk/hello', {}, dev1)).json.label, '입구 갤럭시');
+    });
   });
 
   describe('출석', () => {

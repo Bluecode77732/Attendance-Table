@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4 } = require('./helpers');
+const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4, pairDevice } = require('./helpers');
 
 const BROWSERS = [
   process.env.CHROME_PATH,
@@ -44,12 +44,14 @@ function freePort() {
 
 // 목적: 헤드리스 브라우저를 띄우고 DevTools 포트가 열릴 때까지 기다립니다.
 // 이유: npm 패키지 없이 화면을 시험하려고 브라우저를 직접 원격 제어합니다(DEC-02).
-// 방법: 임시 프로필로 --headless=new를 띄우고 /json/version이 답할 때까지 확인합니다.
+// 방법: 임시 프로필로 --headless=new를 띄우고 /json/version이 답할 때까지 확인합니다. 출석 기기 탭을 연 뒤에는 현황판 탭이 뒤로 가는데, Chrome이 뒤에 있는 탭의 타이머를 늦춰 2초 폴링이 55초 만에 돈 적이 있어(2026-12-11) 그 제한을 끕니다. TV의 현황판은 늘 앞에 있으니 실제 사용과도 맞습니다.
 async function startBrowser(profileDir) {
   const port = await freePort();
   const child = spawn(BROWSER, [
     '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`,
-    '--no-first-run', '--no-default-browser-check', '--disable-gpu', 'about:blank',
+    '--no-first-run', '--no-default-browser-check', '--disable-gpu',
+    '--disable-background-timer-throttling', '--disable-features=IntensiveWakeUpThrottling',
+    'about:blank',
   ], { stdio: 'ignore' });
   for (let i = 0; i < 50; i++) {
     try {
@@ -349,6 +351,59 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     await wait(2500);
     assert.equal(await board.evaluate(`document.getElementById('pair-code').textContent`), '');
     assert.equal(await board.evaluate(`document.querySelectorAll('#device-list li').length`), 1);
+    await board.evaluate(`document.getElementById('devices-dialog').close()`);
+  });
+
+  it('출석 기기 창에서 등록 취소 왼쪽의 이름 수정으로 기기 이름을 바꾸고, Esc는 창을 닫지 않고 취소만 해요', async () => {
+    // 목적: 선택자로 찾은 요소의 가운데를 실제 마우스로 한 번 누릅니다.
+    // 이유: 입력칸이 포커스를 얻고 잃는 순서가 실제 클릭과 같아야 합니다. 사람 손처럼 누른 채 잠깐 있어야 누르는 사이에 생기는 일까지 드러납니다.
+    // 방법: 가운데 좌표를 구해 CDP로 이동, 누름, holdMs만큼 기다림, 뗌을 보냅니다.
+    const clickAt = async (selector, holdMs = 0) => {
+      const box = await board.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      const mouse = (type) => board.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
+      await mouse('mouseMoved');
+      await mouse('mousePressed');
+      await wait(holdMs);
+      await mouse('mouseReleased');
+      await wait(300);
+    };
+    const key = async (keyName, code) => {
+      await board.send('Input.dispatchKeyEvent', { type: 'keyDown', key: keyName, code: keyName, windowsVirtualKeyCode: code });
+      await board.send('Input.dispatchKeyEvent', { type: 'keyUp', key: keyName, code: keyName, windowsVirtualKeyCode: code });
+      await wait(600);
+    };
+    await board.evaluate(`document.getElementById('open-devices').click()`);
+    await wait(300);
+    assert.deepEqual(await board.evaluate(`[...document.querySelectorAll('#device-list li button')].map((b) => b.textContent)`), ['이름 수정', '등록 취소']);
+
+    await clickAt('#device-list button[data-act="rename"]');
+    assert.equal(await board.evaluate(`document.activeElement.value`), '기기 1');
+    await board.send('Input.insertText', { text: '입구 갤럭시' });
+    await wait(2500);
+    assert.equal(await board.evaluate(`document.activeElement.value`), '입구 갤럭시', '입력 중에는 폴링이 목록을 다시 그리지 않아요');
+    await key('Enter', 13);
+    assert.equal((await api.teacher('/api/state')).json.devices[0].label, '입구 갤럭시');
+    assert.match(await board.evaluate(`document.querySelector('#device-list span.grow').textContent`), /^입구 갤럭시 \(등록일 /);
+
+    await clickAt('#device-list button[data-act="rename"]');
+    await board.send('Input.insertText', { text: '창가' });
+    await key('Escape', 27);
+    assert.equal(await board.evaluate(`document.getElementById('devices-dialog').open`), true, 'Esc는 창을 닫지 않아요');
+    assert.equal(await board.evaluate(`document.querySelectorAll('#device-list input').length`), 0);
+    assert.equal((await api.teacher('/api/state')).json.devices[0].label, '입구 갤럭시', 'Esc는 저장하지 않아요');
+
+    // 이름을 고치다 다른 줄 버튼을 누르면, 누른 사이에 저장 응답이 와도 그 클릭이 사라지지 않아야 한다(2026-12-11 재현).
+    await pairDevice(api);
+    await wait(2500);
+    assert.equal(await board.evaluate(`document.querySelectorAll('#device-list li').length`), 2);
+    await clickAt('#device-list li:nth-child(1) button[data-act="rename"]');
+    await board.send('Input.insertText', { text: '입구' });
+    await clickAt('#device-list li:nth-child(2) button[data-act="rename"]', 150);
+    assert.equal((await api.teacher('/api/state')).json.devices[0].label, '입구', '고치던 이름은 저장돼요');
+    assert.equal(await board.evaluate(`document.querySelectorAll('#device-list li:nth-child(2) input').length`), 1, '누른 버튼의 클릭이 사라지지 않아요');
+    await key('Escape', 27);
+    const extra = (await api.teacher('/api/state')).json.devices.at(-1).id;
+    await api.teacher('/api/devices/revoke', { id: extra });
     await board.evaluate(`document.getElementById('devices-dialog').close()`);
   });
 
