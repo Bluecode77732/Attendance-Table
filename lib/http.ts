@@ -145,12 +145,12 @@ async function handleTeacher(req: IncomingMessage, res: ServerResponse, url: URL
     sendJson(res, 200, teacher.monthRecords(url.searchParams.get('month')));
     return;
   }
-  if (req.method === 'GET' && pathname === '/api/records/csv') {
+  if (req.method === 'GET' && pathname === '/api/records/xlsx') {
     const month = url.searchParams.get('month');
-    const body = Buffer.from(teacher.monthCsv(month), 'utf8');
+    const body = await teacher.monthXlsx(month);
     res.writeHead(200, {
-      'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': `attachment; filename="records-${month}.csv"; filename*=UTF-8''${encodeURIComponent(`출석기록-${month}.csv`)}`,
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="records-${month}.xlsx"; filename*=UTF-8''${encodeURIComponent(`출석기록-${month}.xlsx`)}`,
       'Content-Length': body.length,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',

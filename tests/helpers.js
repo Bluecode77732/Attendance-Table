@@ -207,4 +207,53 @@ function groupByLast4(rows) {
   return groups;
 }
 
-module.exports = { ROOT, makeTempDir, removeDir, setClock, startServer, request, clients, lanAddress, pairDevice, fakeRoster, groupByLast4 };
+// 목적: 내려받은 .xlsx(zip)를 풀어 파일 이름별 내용을 돌려줍니다.
+// 이유: 기록 파일이 엑셀이 읽는 zip 형식인지, 안의 칸이 맞는지 서버 코드와 따로 확인해야 합니다.
+// 방법: 끝의 중앙 디렉터리 끝 레코드에서 시작해 항목마다 로컬 헤더를 찾아 풀고(방식 8은 inflateRaw), CRC-32가 맞는지 확인합니다.
+function readXlsx(bytes) {
+  const zlib = require('node:zlib');
+  let end = bytes.length - 22;
+  while (end >= 0 && bytes.readUInt32LE(end) !== 0x06054b50) end -= 1;
+  if (end < 0) throw new Error('zip 끝 레코드가 없습니다.');
+  const count = bytes.readUInt16LE(end + 10);
+  let p = bytes.readUInt32LE(end + 16);
+  const files = new Map();
+  for (let i = 0; i < count; i++) {
+    if (bytes.readUInt32LE(p) !== 0x02014b50) throw new Error('중앙 디렉터리 항목이 아닙니다.');
+    const method = bytes.readUInt16LE(p + 10);
+    const crc = bytes.readUInt32LE(p + 16);
+    const size = bytes.readUInt32LE(p + 20);
+    const nameLength = bytes.readUInt16LE(p + 28);
+    const skip = nameLength + bytes.readUInt16LE(p + 30) + bytes.readUInt16LE(p + 32);
+    const local = bytes.readUInt32LE(p + 42);
+    const name = bytes.subarray(p + 46, p + 46 + nameLength).toString('utf8');
+    if (bytes.readUInt32LE(local) !== 0x04034b50) throw new Error(`${name}: 로컬 헤더가 없습니다.`);
+    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+    const raw = bytes.subarray(start, start + size);
+    const data = method === 8 ? zlib.inflateRawSync(raw) : raw;
+    if (zlib.crc32(data) !== crc) throw new Error(`${name}: CRC가 맞지 않습니다.`);
+    files.set(name, data.toString('utf8'));
+    p += 46 + skip;
+  }
+  return files;
+}
+
+// 목적: 시트 XML의 칸을 행마다 [A, B, C, ...] 값으로 읽습니다.
+// 이유: 시험이 기록 파일의 내용을 CSV 때처럼 줄 단위로 비교하게 합니다.
+// 방법: 글자 칸(inlineStr)은 XML 이스케이프를 되돌린 글자로, 나머지는 <v>의 숫자로 읽습니다. 없는 칸은 빈 글자입니다.
+function sheetRows(xml) {
+  const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  const rows = [];
+  for (const [, cells] of xml.matchAll(/<row\b[^>]*>(.*?)<\/row>/gs)) {
+    const row = [];
+    for (const [, attrs, inner] of cells.matchAll(/<c ([^>]*)>(.*?)<\/c>/gs)) {
+      const col = /r="([A-Z]+)\d+"/.exec(attrs)[1].charCodeAt(0) - 65;
+      while (row.length < col) row.push('');
+      row.push(/t="inlineStr"/.test(attrs) ? unescape(/<t[^>]*>(.*?)<\/t>/s.exec(inner)[1]) : Number(/<v>(.*?)<\/v>/.exec(inner)[1]));
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+module.exports = { ROOT, makeTempDir, removeDir, setClock, startServer, request, clients, lanAddress, pairDevice, fakeRoster, groupByLast4, readXlsx, sheetRows };

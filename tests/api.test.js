@@ -1,4 +1,4 @@
-// 목적: 서버 API의 동작을 고정해 두는 시험입니다. 교사 관문, 명단, 기기 등록, 출석, 퇴원, 기록 수정, 기록 파일(CSV)을 확인합니다.
+// 목적: 서버 API의 동작을 고정해 두는 시험입니다. 교사 관문, 명단, 기기 등록, 출석, 퇴원, 기록 수정, 기록 파일(엑셀)을 확인합니다.
 // 사용처: `node --test "tests/*.test.js"`로 실행합니다. 가짜 이름만 쓰고, 임시 폴더의 데이터로 돕니다.
 // 근거: 구조를 나누거나 타입을 달 때 동작이 그대로인지 확인할 기준이 필요합니다(ROADMAP §1). 일회용으로 쓰던 시험을 옮겨 왔습니다.
 
@@ -8,7 +8,7 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { startServer, clients, setClock, removeDir, makeTempDir, lanAddress, pairDevice, request } = require('./helpers');
+const { startServer, clients, setClock, removeDir, makeTempDir, lanAddress, pairDevice, request, readXlsx, sheetRows } = require('./helpers');
 
 describe('서버 API', () => {
   let server;
@@ -335,16 +335,18 @@ describe('서버 API', () => {
   });
 });
 
-describe('기록 파일(CSV)', () => {
+describe('기록 파일(엑셀)', () => {
   let server;
   let api;
   let device;
-  const FILE_PATH = '/api/records/csv?month=2026-10';
-  const HEADER = '"날짜","이름","반","등원","하원"\r\n';
-  const BOM = String.fromCodePoint(0xfeff);
+  const FILE_PATH = '/api/records/xlsx?month=2026-10';
+  const HEADER = ['날짜', '이름', '반', '등원', '하원'];
+  // 엑셀 날짜 값은 1899-12-30부터 센 날수, 시각 값은 하루의 몇 분의 몇인지입니다.
+  const D = { '2026-10-01': 46296, '2026-10-02': 46297, '2026-10-03': 46298 };
+  const t = (hh, mm) => (hh * 60 + mm) / 1440;
 
   // 목적: 기록 파일을 교사 PC처럼 받아 상태, 헤더, 본문 바이트를 돌려줍니다.
-  // 이유: 내려받기 응답은 JSON이 아니고, 파일 이름과 BOM은 헤더와 바이트로만 확인할 수 있습니다.
+  // 이유: 내려받기 응답은 JSON이 아니고, 파일 이름과 zip 내용은 헤더와 바이트로만 확인할 수 있습니다.
   // 방법: 127.0.0.1로 fetch하고(Host도 127.0.0.1) 본문을 Buffer로 읽습니다.
   const download = async (pathName) => {
     const res = await fetch(`http://127.0.0.1:${server.port}${pathName}`);
@@ -381,54 +383,81 @@ describe('기록 파일(CSV)', () => {
   it('그 달 방문을 한 줄씩 날짜, 명단 순으로 담고, 퇴원생 기록도 넣고 번호는 넣지 않아요', async () => {
     const { status, bytes } = await download(FILE_PATH);
     assert.equal(status, 200);
-    const expected = `${BOM}${HEADER}${[
-      `"2026-10-01","'=1+2","","14:00","15:00"`,
-      `"2026-10-01","'+더하기","","14:00","15:00"`,
-      `"2026-10-01","'-빼기","","14:00","15:00"`,
-      `"2026-10-01","'@골뱅이","","14:00","15:00"`,
-      `"2026-10-01","쉼,표""따옴","7시 타임","14:00","15:00"`,
-      `"2026-10-02","나가람","3시 타임, 5시 타임","15:00","17:00"`,
-      `"2026-10-02","나가람","3시 타임, 5시 타임","19:00",""`,
-      `"2026-10-03","퇴원생","","16:00","18:00"`,
-    ].map((line) => `${line}\r\n`).join('')}`;
-    const text = bytes.toString('utf8');
-    assert.equal(text, expected);
-    assert.ok(!text.includes('1111') && !text.includes('2222') && !text.includes('3333'), '번호는 넣지 않아요');
+    const files = readXlsx(bytes);
+    assert.deepEqual(sheetRows(files.get('xl/worksheets/sheet1.xml')), [
+      HEADER,
+      [D['2026-10-01'], '=1+2', '', t(14, 0), t(15, 0)],
+      [D['2026-10-01'], '+더하기', '', t(14, 0), t(15, 0)],
+      [D['2026-10-01'], '-빼기', '', t(14, 0), t(15, 0)],
+      [D['2026-10-01'], '@골뱅이', '', t(14, 0), t(15, 0)],
+      [D['2026-10-01'], '쉼,표"따옴', '7시 타임', t(14, 0), t(15, 0)],
+      [D['2026-10-02'], '나가람', '3시 타임, 5시 타임', t(15, 0), t(17, 0)],
+      [D['2026-10-02'], '나가람', '3시 타임, 5시 타임', t(19, 0)],
+      [D['2026-10-03'], '퇴원생', '', t(16, 0), t(18, 0)],
+    ]);
+    // 시각 값(0.5833…)에 같은 숫자가 이어 나와서, 번호는 여덟 자리 이상으로 찾습니다.
+    const text = [...files.values()].join('');
+    assert.ok(!text.includes('11112222') && !text.includes('33334444'), '번호는 넣지 않아요');
   });
 
-  it('엑셀이 한글을 알아보도록 UTF-8 BOM으로 시작하고, 줄 끝은 모두 CRLF예요', async () => {
-    const { bytes } = await download(FILE_PATH);
-    assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
-    const text = bytes.toString('utf8');
-    assert.ok(text.endsWith('\r\n'));
-    assert.equal(text.split('\r\n').filter((line) => line.includes('\n')).length, 0, 'CR 없는 LF가 없어요');
+  it('엑셀 파일(zip)의 필수 부분을 모두 담아요', async () => {
+    const files = readXlsx((await download(FILE_PATH)).bytes);
+    assert.deepEqual([...files.keys()].sort(), [
+      '[Content_Types].xml', '_rels/.rels', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml',
+    ]);
+    assert.match(files.get('xl/workbook.xml'), /<sheet name="2026-10" sheetId="1" r:id="rId1"\/>/);
   });
 
-  it('= + - @로 시작하는 칸은 작은따옴표를 붙여 엑셀이 수식으로 읽지 않게 해요', async () => {
-    const { status, bytes } = await download(FILE_PATH);
-    assert.equal(status, 200);
-    const text = bytes.toString('utf8');
-    for (const name of ['=1+2', '+더하기', '-빼기', '@골뱅이']) assert.ok(text.includes(`,"'${name}",`), name);
-    assert.doesNotMatch(text, /(^|,)"[=+\-@\t\r]/m);
+  it('날짜는 yyyy-mm-dd, 시각은 hh:mm 서식이고, 날짜 열은 #######가 나오지 않게 넓혀 둬요', async () => {
+    const files = readXlsx((await download(FILE_PATH)).bytes);
+    const sheet = files.get('xl/worksheets/sheet1.xml');
+    const styles = files.get('xl/styles.xml');
+    // 목적: 칸의 스타일 번호(s)가 가리키는 표시 형식을 찾습니다.
+    // 이유: 날짜와 시각이 숫자로만 들어가면 엑셀에 46296, 0.58 같은 수로 보입니다.
+    // 방법: cellXfs의 s번째 xf에서 numFmtId를 읽고, numFmts에서 그 번호의 formatCode를 찾습니다.
+    const formatOf = (cell) => {
+      const s = Number(new RegExp(`<c r="${cell}" s="(\\d+)"`).exec(sheet)[1]);
+      const xf = [...styles.split('<cellXfs')[1].matchAll(/<xf numFmtId="(\d+)"/g)][s][1];
+      return new RegExp(`<numFmt numFmtId="${xf}" formatCode="([^"]+)"`).exec(styles)[1];
+    };
+    assert.equal(formatOf('A2'), 'yyyy-mm-dd');
+    assert.equal(formatOf('D2'), 'hh:mm');
+    assert.equal(formatOf('E2'), 'hh:mm');
+    const width = Number(/<col min="1" max="1" width="([\d.]+)"/.exec(sheet)[1]);
+    assert.ok(width >= 11, `날짜 열 너비 ${width}`);
   });
 
-  it('한글 파일 이름(출석기록-YYYY-MM.csv)과 CSV 형식으로 내려주고, 캐시하지 않아요', async () => {
-    const { headers } = await download(FILE_PATH);
-    assert.equal(headers.get('content-type'), 'text/csv; charset=utf-8');
+  it('= + - @로 시작하는 이름도 글자 칸이라 엑셀이 수식으로 읽지 않아요', async () => {
+    const sheet = readXlsx((await download(FILE_PATH)).bytes).get('xl/worksheets/sheet1.xml');
+    assert.doesNotMatch(sheet, /<f>/);
+    for (const name of ['=1+2', '+더하기', '-빼기', '@골뱅이']) {
+      assert.ok(sheet.includes(`t="inlineStr"><is><t>${name}</t></is>`), name);
+    }
+  });
+
+  it('한글 파일 이름(출석기록-YYYY-MM.xlsx)과 엑셀 형식으로 내려주고, 캐시하지 않아요', async () => {
+    const { headers, bytes } = await download(FILE_PATH);
+    assert.equal(headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     const disposition = headers.get('content-disposition');
     assert.match(disposition, /^attachment;/);
-    assert.ok(disposition.includes(`filename*=UTF-8''${encodeURIComponent('출석기록-2026-10.csv')}`), disposition);
+    assert.ok(disposition.includes(`filename*=UTF-8''${encodeURIComponent('출석기록-2026-10.xlsx')}`), disposition);
     assert.equal(headers.get('cache-control'), 'no-store');
     assert.equal(headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(Number(headers.get('content-length')), bytes.length);
   });
 
   it('기록이 없는 달은 머리글 한 줄만이에요', async () => {
-    assert.equal((await download('/api/records/csv?month=2026-09')).bytes.toString('utf8'), `${BOM}${HEADER}`);
+    const files = readXlsx((await download('/api/records/xlsx?month=2026-09')).bytes);
+    assert.deepEqual(sheetRows(files.get('xl/worksheets/sheet1.xml')), [HEADER]);
   });
 
   it('달 형식이 틀리거나 없으면 400이에요', async () => {
-    assert.equal((await download('/api/records/csv?month=2026-13')).status, 400);
-    assert.equal((await download('/api/records/csv')).status, 400);
+    assert.equal((await download('/api/records/xlsx?month=2026-13')).status, 400);
+    assert.equal((await download('/api/records/xlsx')).status, 400);
+  });
+
+  it('예전 CSV 주소로는 파일을 받을 수 없어요(모르는 GET 주소라 405)', async () => {
+    assert.equal((await download('/api/records/csv?month=2026-10')).status, 405);
   });
 
   it('출석 기기, LAN 주소, localhost가 아닌 Host에서는 받을 수 없어요(403)', async () => {

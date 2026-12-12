@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4, pairDevice } = require('./helpers');
+const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4, pairDevice, readXlsx, sheetRows } = require('./helpers');
 
 const BROWSERS = [
   process.env.CHROME_PATH,
@@ -486,7 +486,7 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     }
   });
 
-  it('기록 화면의 "파일로 저장"은 화면을 떠나지 않고 보고 있는 달의 CSV를 내려받아요', async () => {
+  it('기록 화면의 "파일로 저장"은 화면을 떠나지 않고 보고 있는 달의 엑셀 파일을 내려받아요', async () => {
     const month = (await api.teacher('/api/state')).json.today.slice(0, 7);
     const downloadDir = makeTempDir();
     const rec = await openTab(browser.port, `http://localhost:${server.port}/records`, { width: 1600, height: 900, mobile: false }, errors);
@@ -497,12 +497,11 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
       await rec.evaluate(`addEventListener('pagehide', () => { window.__pageHidden = true; })`);
       const box = await rec.evaluate(`(() => { const r = document.getElementById('save-file').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
       for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await rec.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
-      const file = path.join(downloadDir, `출석기록-${month}.csv`);
+      const file = path.join(downloadDir, `출석기록-${month}.xlsx`);
       for (let i = 0; i < 25 && !fs.existsSync(file); i++) await wait(200);
       assert.ok(fs.existsSync(file), `내려받은 파일: ${fs.readdirSync(downloadDir).join(', ')}`);
-      const bytes = fs.readFileSync(file);
-      assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
-      assert.ok(bytes.toString('utf8').startsWith(String.fromCodePoint(0xfeff) + '"날짜","이름","반","등원","하원"\r\n'));
+      const rows = sheetRows(readXlsx(fs.readFileSync(file)).get('xl/worksheets/sheet1.xml'));
+      assert.deepEqual(rows[0], ['날짜', '이름', '반', '등원', '하원']);
       assert.equal(await rec.evaluate(`location.pathname`), '/records');
       assert.equal(await rec.evaluate(`window.__pageHidden === true`), false, '화면을 떠나지 않아요');
     } finally {

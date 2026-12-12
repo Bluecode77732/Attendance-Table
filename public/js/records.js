@@ -238,13 +238,13 @@ async function saveEdit() {
   load();
 }
 
-// 목적: 보고 있는 달의 기록을 CSV 파일로 내려받습니다.
-// 이유: 원장이 기록을 엑셀로 열거나 구글 시트에 올려 씁니다(DEC-19).
-// 방법: 서버가 만든 /api/records/csv?month= 를 download 속성이 있는 링크로 엽니다. 화면을 옮기지 않으므로 닫힘 알림(pagehide)이 나가지 않습니다. 반 선택과 관계없이 그 달 전체가 들어갑니다.
+// 목적: 보고 있는 달의 기록을 엑셀 파일로 내려받습니다.
+// 이유: 원장이 기록을 엑셀로 열거나 구글 시트에 올려 씁니다(DEC-19, DEC-21).
+// 방법: 서버가 만든 /api/records/xlsx?month= 를 download 속성이 있는 링크로 엽니다. 화면을 옮기지 않으므로 닫힘 알림(pagehide)이 나가지 않습니다. 반 선택과 관계없이 그 달 전체가 들어갑니다.
 function saveFile() {
   const link = document.createElement('a');
-  link.href = `/api/records/csv?month=${month}`;
-  link.download = `출석기록-${month}.csv`;
+  link.href = `/api/records/xlsx?month=${month}`;
+  link.download = `출석기록-${month}.xlsx`;
   link.click();
 }
 
