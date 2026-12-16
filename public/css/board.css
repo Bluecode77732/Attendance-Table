@@ -321,6 +321,36 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.75); }
 }
 .toast[hidden] { display: none; }
 
+/* 오른쪽 맨 아래 알림 팝업. 시트에 없는 학생 안내와 명부 연동의 밀린 쓰기 안내가 같은 크기로 씁니다(2026-12-16 개발자 답) */
+.notices {
+  position: fixed;
+  right: 1.2rem;
+  bottom: 1.2rem;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: min(22rem, calc(100vw - 2.4rem));
+  pointer-events: none;
+}
+.notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem;
+  border-radius: 0.35rem;
+  background: rgba(30, 30, 30, 0.92);
+  color: #fff;
+  font-size: 0.95rem;
+  font-weight: 700;
+  word-break: keep-all;
+  pointer-events: auto;
+  animation: notice-up 0.25s ease-out;
+}
+.notice p { align-self: stretch; margin: 0; }
+@keyframes notice-up { from { transform: translateY(calc(100% + 1.2rem)); } to { transform: none; } }
+
 @keyframes from-right { from { opacity: 0; transform: translateX(48px); } to { opacity: 1; transform: none; } }
 @keyframes from-left { from { opacity: 0; transform: translateX(-48px); } to { opacity: 1; transform: none; } }
 .grid.slide-next { animation: from-right 0.28s ease-out; }

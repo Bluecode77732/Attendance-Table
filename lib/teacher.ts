@@ -184,12 +184,19 @@ export function deleteClass(id: unknown): void {
 }
 
 // 목적: 붙여넣은 명단을 적용하고 결과 수를 돌려줍니다.
-// 이유: 미리보기와 같은 계산을 다시 해서, 그 사이 바뀐 명단에도 맞게 추가합니다(DEC-12).
-// 방법: planImport로 다시 계산하고 applyImport로 추가한 뒤 추가·건너뜀·읽지 못함 수를 돌려줍니다.
-export function importRows(rows: unknown): { added: number; exists: number; bad: number } {
+// 이유: 미리보기와 같은 계산을 다시 해서, 그 사이 바뀐 명단에도 맞게 추가하고 바꿉니다(DEC-12, 2026-12-14 "가"안). 현황판은 시트에 없는 학생 수로 퇴원 안내를 띄웁니다.
+// 방법: planImport로 다시 계산하고 applyImport로 적용한 뒤 추가·바꿈·그대로·퇴원생·시트에 없음·읽지 못함 수를 돌려줍니다.
+export function importRows(rows: unknown): { added: number; updated: number; exists: number; left: number; missing: number; bad: number } {
   const plan = roster.planImport(rows);
   roster.applyImport(plan);
-  return { added: plan.add.length, exists: plan.exists.length, bad: plan.bad.length };
+  return {
+    added: plan.add.length,
+    updated: plan.update.length,
+    exists: plan.exists.length,
+    left: plan.left.length,
+    missing: plan.missing.length,
+    bad: plan.bad.length,
+  };
 }
 
 // 열려 있는 교사 화면(현황판, 기록)은 메모리에만 둡니다. 다시 켜면 비어 있고, 화면이 열리면서 다시 알립니다.

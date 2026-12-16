@@ -7,6 +7,7 @@ const NAME_MAX = 12;
 const ACADEMY_NAME_MAX = 15;
 const POLL_MS = 2000;
 const PASTE_BYTES_MAX = 63_000; // 서버의 요청 크기 한도(64KB) 안에 들어가게 미리 막습니다
+const NOTICE_MS = 15_000; // 오른쪽 아래 알림 팝업은 쌓였든 혼자든 15초 뒤 사라집니다(2026-12-16 개발자 답)
 
 const grid = document.getElementById('grid');
 const summaryEl = document.getElementById('summary');
@@ -15,6 +16,7 @@ const pageLabel = document.getElementById('page-label');
 const prevBtn = document.getElementById('prev');
 const nextBtn = document.getElementById('next');
 const toastEl = document.getElementById('toast');
+const noticesEl = document.getElementById('notices');
 const academyBtn = document.getElementById('academy');
 
 const studentDialog = document.getElementById('student-dialog');
@@ -88,6 +90,27 @@ function hideToast() {
   clearTimeout(toastTimer);
   toastEl.hidden = true;
   toastKind = '';
+}
+
+// 목적: 현황판 오른쪽 맨 아래에 닫기 버튼이 있는 알림 팝업을 띄웁니다.
+// 이유: 아래 가운데 토스트는 하나만 보이고 저장 실패나 연결 끊김이 덮어씁니다. 다시 붙여넣기의 "시트에 없는 학생" 안내처럼 교사가 읽고 손써야 하는 알림은 따로 쌓여야 합니다. 명부 연동의 밀린 쓰기 안내도 같은 크기의 이 팝업을 씁니다(2026-12-16 개발자 답).
+// 방법: 상자를 목록 끝에 붙여 먼저 뜬 팝업이 위로 밀려 올라가게 합니다. 닫기를 누르거나 NOTICE_MS(15초)가 지나면 그 상자만 지웁니다. 글은 textContent로 넣습니다.
+function showNotice(text) {
+  const box = document.createElement('div');
+  box.className = 'notice';
+  const message = document.createElement('p');
+  message.textContent = text;
+  const close = document.createElement('button');
+  close.className = 'btn';
+  close.type = 'button';
+  close.textContent = '닫기';
+  const timer = setTimeout(() => box.remove(), NOTICE_MS);
+  close.addEventListener('click', () => {
+    clearTimeout(timer);
+    box.remove();
+  });
+  box.append(message, close);
+  noticesEl.append(box);
 }
 
 // 목적: 지금 반 선택에 맞는, 현황판에 보일 학생 목록을 만듭니다.
@@ -682,8 +705,8 @@ function parsePaste(text) {
 }
 
 // 목적: 붙여넣은 명단을 서버에 보내 미리보기를 보여 줍니다. 아직 저장하지 않습니다.
-// 이유: 추가될 학생과 건너뛸 행을 확인한 뒤에만 명단이 바뀌어야 합니다(DEC-12).
-// 방법: parsePaste로 행을 만들고 크기를 확인한 뒤 /api/import/preview를 부릅니다. 결과를 추가·이미 있음·읽지 못함으로 나눠 그리고, 추가할 학생이 있으면 "추가하기"를 켭니다.
+// 이유: 추가하거나 바꿀 학생과 건너뛸 행을 확인한 뒤에만 명단이 바뀌어야 합니다(DEC-12, 2026-12-14 "가"안).
+// 방법: parsePaste로 행을 만들고 크기를 확인한 뒤 /api/import/preview를 부릅니다. 결과를 추가·바꿈·그대로·퇴원생·시트에 없음·읽지 못함으로 나눠 그리고, 추가하거나 바꿀 학생이 있으면 "적용하기"를 켭니다.
 async function checkPaste() {
   pasteApplyBtn.disabled = true;
   pastedRows = null;
@@ -712,15 +735,29 @@ async function checkPaste() {
   addPreviewLine(`가져올 칸: ${columns.join(', ')}`);
   addPreviewHeading(`추가할 학생 ${preview.add.length}명`);
   if (preview.add.length > 0) addPreviewLine(preview.add.map((a) => a.name).join(', '));
+  if (preview.update.length > 0) {
+    addPreviewHeading(`번호나 반을 바꿀 학생 ${preview.update.length}명`);
+    addPreviewLine(preview.update.map((u) => `${u.name}(${[u.phone !== null ? '번호' : '', u.classNames !== null ? '반' : ''].filter(Boolean).join(', ')})`).join(', '));
+  }
   if (preview.exists.length > 0) {
-    addPreviewHeading(`이미 있어서 건너뛸 학생 ${preview.exists.length}명`);
+    addPreviewHeading(`바뀌는 것이 없는 학생 ${preview.exists.length}명`);
     addPreviewLine(preview.exists.join(', '));
+  }
+  if (preview.left.length > 0) {
+    addPreviewHeading(`퇴원생이라 바꾸지 않을 학생 ${preview.left.length}명`);
+    addPreviewLine(preview.left.join(', '));
+    addPreviewLine('다시 다니면 위쪽 "퇴원생"에서 "복귀"를 누른 뒤 다시 붙여넣어 주세요.');
+  }
+  if (preview.missing.length > 0) {
+    addPreviewHeading(`시트에 없는 학생 ${preview.missing.length}명`);
+    addPreviewLine(preview.missing.join(', '));
+    addPreviewLine("시트에 없는 학생은 바꾸지 않아요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.");
   }
   if (preview.bad.length > 0) {
     addPreviewHeading(`읽지 못한 줄 ${preview.bad.length}개`);
     for (const b of preview.bad) addPreviewLine(`${parsed.lineNumbers[b.line - 1]}번째 줄: ${b.reason}`);
   }
-  if (preview.add.length > 0) {
+  if (preview.add.length > 0 || preview.update.length > 0) {
     pastedRows = parsed.rows;
     pasteApplyBtn.disabled = false;
   }
@@ -744,15 +781,21 @@ function addPreviewLine(text) {
   pastePreview.append(line);
 }
 
-// 목적: 미리보기에서 확인한 명단을 실제로 추가합니다.
-// 이유: 서버가 같은 계산을 다시 해서, 그 사이 바뀐 명단에도 맞게 추가합니다.
-// 방법: 미리보기 때 만든 행을 /api/import/apply로 보내고, 결과를 알린 뒤 창을 비우고 닫습니다.
+// 목적: 미리보기에서 확인한 명단을 실제로 추가하고 바꿉니다.
+// 이유: 서버가 같은 계산을 다시 해서, 그 사이 바뀐 명단에도 맞게 적용합니다. 시트에 없는 재원생은 바꾸지 않으므로, 퇴원생이면 교사가 직접 퇴원 처리하도록 알립니다(2026-12-16 답).
+// 방법: 미리보기 때 만든 행을 /api/import/apply로 보내고, 추가·바꿈 수를 토스트로 알립니다. 시트에 없는 학생이 있으면 오른쪽 아래 팝업을 띄웁니다. 그다음 창을 비우고 닫습니다.
 async function applyPaste() {
   if (!pastedRows) return;
   pasteApplyBtn.disabled = true;
   const data = await act('/api/import/apply', { rows: pastedRows });
   if (!data) return;
-  showToast(`${data.imported.added}명을 추가했어요.`, 4000, 'info');
+  const { added, updated, missing } = data.imported;
+  let done = '바뀐 학생이 없어요.';
+  if (added > 0 && updated > 0) done = `${added}명을 추가하고 ${updated}명을 바꿨어요.`;
+  else if (added > 0) done = `${added}명을 추가했어요.`;
+  else if (updated > 0) done = `${updated}명을 바꿨어요.`;
+  showToast(done, 4000, 'info');
+  if (missing > 0) showNotice(`시트에 없는 학생이 ${missing}명 있어요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.`);
   pasteBox.value = '';
   pastePreview.replaceChildren();
   pastedRows = null;

@@ -108,11 +108,11 @@ describe('서버 API', () => {
       ['나다라', '12', ''],
     ];
 
-    it('미리보기는 추가, 건너뜀, 읽지 못한 줄을 나누고 저장하지 않아요', async () => {
+    it('미리보기는 추가와 읽지 못한 줄을 나누고 저장하지 않아요', async () => {
       const preview = (await api.teacher('/api/import/preview', { rows })).json.preview;
       assert.deepEqual(preview.add.map((a) => a.name), ['가나다', '라마바', '사아자', '차카타', '파하가']);
-      assert.deepEqual(preview.exists, ['가나다']);
-      assert.deepEqual(preview.bad.map((b) => b.line), [7, 8]);
+      assert.deepEqual(preview.exists, []);
+      assert.deepEqual(preview.bad.map((b) => b.line), [6, 7, 8], '시트 안에서 이름이 겹친 줄도 읽지 못한 줄이에요');
       assert.equal((await api.teacher('/api/state')).json.students.length, 0);
     });
 
@@ -467,6 +467,105 @@ describe('기록 파일(엑셀)', () => {
     assert.equal((await api.raw({ pathName: FILE_PATH, hostHeader: `evil.example:${server.port}` })).status, 403);
     const ip = lanAddress();
     if (ip) assert.equal((await request(server.port, { pathName: FILE_PATH, host: ip, hostHeader: `${ip}:${server.port}` })).status, 403);
+  });
+});
+
+describe('다시 붙여넣기(2026-12-14 "가"안)', () => {
+  let server;
+  let api;
+  // 목적: 지금 명단을 이름으로 찾을 수 있게 읽습니다.
+  // 이유: 붙여넣기 전후의 번호, 반, 퇴원 여부를 이름으로 비교합니다.
+  // 방법: /api/state를 불러 이름 → 학생, 반 id → 반 이름 표를 돌려줍니다.
+  const snapshot = async () => {
+    const state = (await api.teacher('/api/state')).json;
+    const classOf = Object.fromEntries(state.classes.map((c) => [c.id, c.name]));
+    const by = Object.fromEntries(state.students.map((s) => [s.name, { ...s, classNames: s.classIds.map((id) => classOf[id]).sort() }]));
+    return { state, by };
+  };
+  const again = [
+    ['가람', '010-2222-0001', ''],
+    ['나래', '', '5시 타임'],
+    ['다솜', '01011110003', '3시 타임'],
+    ['라온', '01011110004', '7시 타임'],
+    ['마루', '01099990005', '3시 타임'],
+    ['사랑', '', '3시 타임'],
+    ['가람', '01033330001', ''],
+  ];
+
+  before(async () => {
+    server = await startServer();
+    api = clients(server.port);
+    await api.teacher('/api/import/apply', { rows: [
+      ['가람', '01011110001', '3시 타임'],
+      ['나래', '01011110002', '3시 타임, 7시 타임'],
+      ['다솜', '', ''],
+      ['라온', '01011110004', '7시 타임'],
+      ['마루', '01011110005', ''],
+      ['바다', '01011110006', '3시 타임'],
+    ] });
+    const { by } = await snapshot();
+    await api.teacher('/api/leave', { id: by['마루'].id });
+  });
+
+  after(async () => {
+    await server.stop();
+    removeDir(server.dir);
+  });
+
+  it('미리보기는 추가, 바꿀 학생, 그대로인 학생, 퇴원생, 시트에 없는 학생을 나누고 저장하지 않아요', async () => {
+    const before = await snapshot();
+    const preview = (await api.teacher('/api/import/preview', { rows: again })).json.preview;
+    assert.deepEqual(preview.add.map((a) => a.name), ['사랑']);
+    assert.deepEqual(preview.update.map((u) => [u.name, u.phone, u.classNames]), [
+      ['가람', '01022220001', null],
+      ['나래', null, ['5시 타임']],
+      ['다솜', '01011110003', ['3시 타임']],
+    ]);
+    assert.deepEqual(preview.exists, ['라온']);
+    assert.deepEqual(preview.left, ['마루']);
+    assert.deepEqual(preview.missing, ['바다']);
+    assert.deepEqual(preview.bad.map((b) => b.line), [7]);
+    assert.match(preview.bad[0].reason, /위 줄과 이름이 같/);
+    const after = await snapshot();
+    assert.equal(after.state.rev, before.state.rev);
+    assert.deepEqual(after.by, before.by);
+  });
+
+  it('적용하면 채워진 칸만 바꾸고, 빈칸과 퇴원생과 시트에 없는 학생은 그대로 둬요', async () => {
+    const imported = (await api.teacher('/api/import/apply', { rows: again })).json.imported;
+    assert.deepEqual(imported, { added: 1, updated: 3, exists: 1, left: 1, missing: 1, bad: 1 });
+    const { by } = await snapshot();
+    assert.equal(by['가람'].phone, '01022220001');
+    assert.deepEqual(by['가람'].classNames, ['3시 타임'], '반 칸이 비었으면 반을 그대로 둬요');
+    assert.equal(by['나래'].phone, '01011110002', '번호 칸이 비었으면 번호를 그대로 둬요');
+    assert.deepEqual(by['나래'].classNames, ['5시 타임'], '반은 시트의 반으로 바꿔요');
+    assert.equal(by['다솜'].phone, '01011110003');
+    assert.deepEqual(by['다솜'].classNames, ['3시 타임']);
+    assert.equal(by['마루'].left, true);
+    assert.equal(by['마루'].phone, null, '퇴원생의 지운 번호를 다시 넣지 않아요');
+    assert.equal(by['바다'].left, false);
+    assert.equal(by['바다'].phone, '01011110006');
+    assert.equal(by['사랑'].left, false);
+  });
+
+  it('같은 시트를 다시 적용하면 아무것도 바뀌지 않고 저장하지 않아요', async () => {
+    const before = await snapshot();
+    const imported = (await api.teacher('/api/import/apply', { rows: again })).json.imported;
+    assert.equal(imported.added, 0);
+    assert.equal(imported.updated, 0);
+    const after = await snapshot();
+    assert.equal(after.state.rev, before.state.rev);
+    assert.deepEqual(after.by, before.by);
+  });
+
+  it('같은 이름의 재원생이 둘이면 어느 쪽도 바꾸지 않고 읽지 못한 줄로 알려요', async () => {
+    const { by } = await snapshot();
+    await api.teacher('/api/rename', { id: by['사랑'].id, name: '가람' });
+    const preview = (await api.teacher('/api/import/preview', { rows: [['가람', '01044440001', '7시 타임']] })).json.preview;
+    assert.deepEqual(preview.update, []);
+    assert.deepEqual(preview.bad.map((b) => b.line), [1]);
+    assert.match(preview.bad[0].reason, /같은 이름/);
+    assert.ok(!preview.missing.includes('가람'));
   });
 });
 

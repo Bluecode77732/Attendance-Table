@@ -754,6 +754,53 @@ describe('화면 — 60명', { skip: BROWSER ? false : 'Chrome이나 Edge가 없
     }
   });
 
+  it('다시 붙여넣으면 바꿀 학생과 시트에 없는 학생을 보여 주고, 적용하면 오른쪽 아래 팝업이 쌓였다가 15초 뒤 사라져요', async () => {
+    const enrolled = (await api.teacher('/api/state')).json.students.filter((s) => !s.left);
+    const [a, b] = enrolled;
+    const missing = enrolled.length - 2;
+    const sheet = (cls) => `이름\t반\n${a.name}\t${cls}\n${b.name}\t\n`;
+    const pasteSheet = async (text) => {
+      await board.evaluate(`document.getElementById('open-paste').click(); document.getElementById('paste-box').value = ${JSON.stringify(text)}; document.getElementById('paste-box').dispatchEvent(new Event('input')); document.getElementById('paste-check').click()`);
+      await wait(600);
+      return board.evaluate(`document.getElementById('paste-preview').textContent`);
+    };
+    const notices = () => board.evaluate(`[...document.querySelectorAll('#notices .notice')].map((n) => { const r = n.getBoundingClientRect(); return { text: n.querySelector('p').textContent, top: r.top, bottom: r.bottom, right: r.right, width: r.width }; })`);
+
+    const text = await pasteSheet(sheet('9시 타임'));
+    assert.ok(text.includes('번호나 반을 바꿀 학생 1명'), text);
+    assert.ok(text.includes(`${a.name}(반)`));
+    assert.ok(text.includes('바뀌는 것이 없는 학생 1명'));
+    assert.ok(text.includes(`시트에 없는 학생 ${missing}명`));
+    assert.equal(await board.evaluate(`document.getElementById('paste-apply').textContent`), '적용하기');
+    assert.equal(await board.evaluate(`document.getElementById('paste-apply').disabled`), false);
+    await board.evaluate(`document.getElementById('paste-apply').click()`);
+    const firstShown = Date.now();
+    await wait(800);
+    assert.equal(await board.evaluate(`document.getElementById('toast').textContent`), '1명을 바꿨어요.');
+    const state = (await api.teacher('/api/state')).json;
+    const classOf = Object.fromEntries(state.classes.map((c) => [c.id, c.name]));
+    assert.deepEqual(state.students.find((s) => s.id === a.id).classIds.map((id) => classOf[id]), ['9시 타임']);
+    assert.deepEqual(state.students.find((s) => s.id === b.id).classIds, b.classIds, '반 칸이 비면 그대로예요');
+    let shown = await notices();
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0].text, `시트에 없는 학생이 ${missing}명 있어요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.`);
+    const view = await board.evaluate(`({ w: innerWidth, h: innerHeight })`);
+    assert.ok(view.w - shown[0].right < 40 && view.h - shown[0].bottom < 40, '오른쪽 맨 아래에 떠요');
+
+    await pasteSheet(sheet('8시 타임'));
+    await board.evaluate(`document.getElementById('paste-apply').click()`);
+    await wait(800);
+    shown = await notices();
+    assert.equal(shown.length, 2);
+    assert.ok(shown[0].bottom <= shown[1].top, '먼저 뜬 팝업이 위로 밀려 올라가요');
+    assert.equal(shown[0].width, shown[1].width, '팝업은 모두 같은 너비예요');
+
+    await board.evaluate(`document.querySelectorAll('#notices .notice')[1].querySelector('button').click()`);
+    assert.equal((await notices()).length, 1, '닫기를 누른 팝업만 사라져요');
+    await wait(Math.max(0, firstShown + 15_500 - Date.now()));
+    assert.equal((await notices()).length, 0, '15초 뒤 저절로 사라져요');
+  });
+
   it('화면에 스크립트 오류가 없어요', () => {
     assert.deepEqual(errors, []);
   });

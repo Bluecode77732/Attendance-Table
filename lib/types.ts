@@ -74,7 +74,10 @@ export type PairResult =
 
 export interface ImportPlan {
   add: { name: string; phone: string | null; classNames: string[] }[];
-  exists: string[];
+  update: { id: number; name: string; phone: string | null; classNames: string[] | null }[]; // null은 그대로 둠
+  exists: string[]; // 이미 있고 바뀌는 것이 없는 재원생
+  left: string[]; // 퇴원생이라 바꾸지 않음
+  missing: string[]; // 시트에 없는 재원생. 바꾸지 않고 알리기만 함
   bad: { line: number; reason: string }[];
 }
 
