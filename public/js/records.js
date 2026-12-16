@@ -75,10 +75,10 @@ async function refresh() {
 
 // 목적: 반 선택 목록을 서버의 반 목록에 맞춥니다.
 // 이유: 상담할 때 반별로 걸러 보기도 합니다.
-// 방법: option을 다시 만들고, 고른 반이 사라졌으면 "전체"로 돌아갑니다.
+// 방법: option을 다시 만들고, 고른 반이 사라졌으면 "반 전체"로 돌아갑니다.
 function updateClassFilter() {
   if (classFilter !== 'all' && !data.classes.some((c) => c.id === classFilter)) classFilter = 'all';
-  classFilterEl.replaceChildren(new Option('전체', 'all'));
+  classFilterEl.replaceChildren(new Option('반 전체', 'all'));
   for (const c of data.classes) classFilterEl.append(new Option(c.name, String(c.id)));
   classFilterEl.value = String(classFilter);
 }
@@ -100,7 +100,7 @@ function render() {
   const lastDay = new Date(y, m, 0).getDate();
   const today = new Date();
   const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const className = classFilter === 'all' ? '전체' : data.classes.find((c) => c.id === classFilter).name;
+  const className = classFilter === 'all' ? '반 전체' : data.classes.find((c) => c.id === classFilter).name;
   printTitle.textContent = `${data.academyName ? `${data.academyName} ` : ''}${y}년 ${m}월 출석 기록 · ${className}`;
 
   const rows = rowsToShow();

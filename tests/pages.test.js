@@ -297,7 +297,7 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
   it('현황판이 학생 칸, 번호 없음 표시, 반 선택을 그려요', async () => {
     await board.go(`http://localhost:${server.port}/`);
     assert.equal(await board.evaluate(`document.querySelectorAll('.cell[data-id]').length`), 2);
-    assert.equal(await board.evaluate(`[...document.getElementById('class-filter').options].map((o) => o.text).join('|')`), '전체|3시 타임|7시 타임');
+    assert.equal(await board.evaluate(`[...document.getElementById('class-filter').options].map((o) => o.text).join('|')`), '반 전체|3시 타임|7시 타임');
     await board.evaluate(`document.querySelector('.cell[data-id] .toggle').click()`);
     await wait(500);
     assert.match(await board.evaluate(`document.querySelector('.cell[data-id] .status').textContent`), /^등원 \d\d:\d\d$/);
@@ -457,7 +457,8 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     const rec = await openTab(browser.port, `http://localhost:${server.port}/records`, { width: 1600, height: 900, mobile: false }, errors);
     try {
       assert.equal(await rec.evaluate(`document.querySelector('td.day[data-date="${date}"][data-id="${sa.id}"]').textContent`), '15:00–17:0019:00–21:00');
-      assert.match(await rec.evaluate(`document.getElementById('print-title').textContent`), /^한빛학원 \d{4}년 \d{1,2}월 출석 기록 · 전체$/, '인쇄 제목 앞에 학원 이름이 붙어요');
+      assert.match(await rec.evaluate(`document.getElementById('print-title').textContent`), /^한빛학원 \d{4}년 \d{1,2}월 출석 기록 · 반 전체$/, '인쇄 제목 앞에 학원 이름이 붙어요');
+      assert.equal(await rec.evaluate(`document.getElementById('class-filter').options[0].text`), '반 전체');
       await rec.evaluate(`document.querySelector('td.day[data-date="${date}"][data-id="${sa.id}"]').click()`);
       assert.equal(await rec.evaluate(`document.getElementById('edit-dialog').open`), true);
       await rec.evaluate(`document.querySelector('#visit-rows [data-role="in"]').value = '18:00'; document.querySelector('#visit-rows [data-role="out"]').value = '17:00'; document.getElementById('edit-save').click()`);

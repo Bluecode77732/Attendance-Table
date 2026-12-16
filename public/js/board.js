@@ -92,7 +92,7 @@ function hideToast() {
 
 // 목적: 지금 반 선택에 맞는, 현황판에 보일 학생 목록을 만듭니다.
 // 이유: 퇴원생은 현황판에서 빠지고, 반을 고르면 그 반 학생만 보여야 합니다.
-// 방법: 퇴원하지 않은 학생 중 반 선택이 "전체"이거나 그 반에 속한 학생만 고릅니다.
+// 방법: 퇴원하지 않은 학생 중 반 선택이 "반 전체"이거나 그 반에 속한 학생만 고릅니다.
 function visibleStudents() {
   return students.filter((s) => !s.left && (classFilter === 'all' || s.classIds.includes(classFilter)));
 }
@@ -157,7 +157,7 @@ async function poll() {
 
 // 목적: 반 선택 목록을 서버의 반 목록에 맞춥니다.
 // 이유: 반을 만들거나 지우면 선택 목록도 바로 바뀌어야 하고, 지운 반을 고른 채로 남으면 안 됩니다.
-// 방법: 반 목록이 바뀐 때만 option을 다시 만듭니다. 고른 반이 사라졌으면 "전체"로 돌아가고 true를 돌려줘서 부른 쪽이 다시 그리게 합니다.
+// 방법: 반 목록이 바뀐 때만 option을 다시 만듭니다. 고른 반이 사라졌으면 "반 전체"로 돌아가고 true를 돌려줘서 부른 쪽이 다시 그리게 합니다.
 function updateClassFilter() {
   const key = state.classes.map((c) => `${c.id}:${c.name}`).join('|');
   if (classFilterEl.dataset.key === key) return false;
@@ -168,7 +168,7 @@ function updateClassFilter() {
     page = 0;
     reset = true;
   }
-  classFilterEl.replaceChildren(new Option('전체', 'all'));
+  classFilterEl.replaceChildren(new Option('반 전체', 'all'));
   for (const c of state.classes) classFilterEl.append(new Option(c.name, String(c.id)));
   classFilterEl.value = String(classFilter);
   return reset;
