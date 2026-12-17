@@ -1,19 +1,16 @@
 // 목적: 열과 행을 받아 엑셀 파일(.xlsx) 하나를 만듭니다.
 // 사용처: lib/records.ts의 monthXlsx가 한 달 기록 파일을 만들 때 부릅니다.
-// 근거: CSV는 열 너비와 서식을 담지 못해 엑셀 기본 너비에서 날짜가 #######로 보였습니다. npm 없이 내장 zlib로 zip을 직접 묶어야 해서(DEC-02) 기록 규칙과 섞이지 않게 따로 뒀습니다(DEC-21).
+// 근거: CSV는 열 너비와 서식을 담지 못해 엑셀 기본 너비에서 날짜가 #######로 보였습니다. npm 없이 엑셀 파일을 직접 짜야 해서(DEC-02) 기록 규칙과 섞이지 않게 따로 뒀습니다(DEC-21). zip 묶기는 학원 명부와 함께 쓰려고 lib/zip.ts로 옮겼습니다.
 
-import { promisify } from 'node:util';
-import zlib from 'node:zlib';
-import { EXCEL_EPOCH_OFFSET_DAYS, ZIP_DOS_DATE } from './config.ts';
+import { EXCEL_EPOCH_OFFSET_DAYS } from './config.ts';
 import { minutesOf } from './time.ts';
+import { writeZip } from './zip.ts';
 
 export interface XlsxColumn {
   header: string;
   width: number; // 엑셀 열 너비. 기본 글꼴의 숫자 한 자가 1입니다
   kind: 'text' | 'date' | 'time';
 }
-
-const deflateRaw = promisify(zlib.deflateRaw);
 
 const MAIN_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const DOC_REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -22,8 +19,8 @@ const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n';
 
 // 목적: 글자를 XML 본문이나 속성에 넣을 수 있게 바꿉니다.
 // 이유: 이름에 & < > "가 있으면 XML이 깨지고, XML 1.0에 없는 글자가 있으면 엑셀이 파일을 고치겠다고 묻습니다.
-// 방법: 코드 포인트마다 XML 1.0이 허용하는지(탭, LF, CR, U+0020~D7FF, U+E000~FFFD, U+10000 이상) 보고 나머지는 빼고, & < > "를 엔티티로 바꿉니다. 짝 없는 서로게이트도 여기서 빠집니다.
-function xmlText(value: string): string {
+// 방법: 코드 포인트마다 XML 1.0이 허용하는지(탭, LF, CR, U+0020~D7FF, U+E000~FFFD, U+10000 이상) 보고 나머지는 빼고, & < > "를 엔티티로 바꿉니다. 짝 없는 서로게이트도 여기서 빠집니다. lib/workbook.ts도 명부에 글자를 쓸 때 부릅니다.
+export function xmlText(value: string): string {
   const allowed = (cp: number) => cp === 0x9 || cp === 0xa || cp === 0xd
     || (cp >= 0x20 && cp <= 0xd7ff) || (cp >= 0xe000 && cp <= 0xfffd) || cp >= 0x10000;
   return [...value]
@@ -90,58 +87,19 @@ const WORKBOOK_RELS_XML = `${XML_HEAD}<Relationships xmlns="${PKG_REL_NS}">`
   + `<Relationship Id="rId2" Type="${DOC_REL_NS}/styles" Target="styles.xml"/>`
   + '</Relationships>';
 
-// 목적: 파일 이름과 내용 목록을 zip 하나로 묶습니다.
-// 이유: .xlsx는 XML 파일 여러 개를 묶은 zip인데, 런타임에 npm 패키지를 쓰지 않습니다(DEC-02).
-// 방법: 항목마다 내장 zlib로 deflate하고 CRC-32를 구해 로컬 헤더와 내용을 잇고, 끝에 중앙 디렉터리와 끝 레코드를 붙입니다. 두 헤더에 똑같이 들어가는 26바이트는 한 번만 만듭니다. 파일이 작아 zip64는 쓰지 않습니다.
-async function zip(files: [string, string][]): Promise<Buffer> {
-  const parts: Buffer[] = [];
-  const central: Buffer[] = [];
-  let offset = 0;
-  for (const [name, text] of files) {
-    const data = Buffer.from(text, 'utf8');
-    const packed = await deflateRaw(data);
-    const nameBytes = Buffer.from(name, 'utf8');
-    const common = Buffer.alloc(26); // 풀 때 필요한 버전부터 추가 필드 길이까지
-    common.writeUInt16LE(20, 0); // zip 2.0
-    common.writeUInt16LE(8, 4); // deflate
-    common.writeUInt16LE(ZIP_DOS_DATE, 8);
-    common.writeUInt32LE(zlib.crc32(data), 10);
-    common.writeUInt32LE(packed.length, 14);
-    common.writeUInt32LE(data.length, 18);
-    common.writeUInt16LE(nameBytes.length, 22);
-    const localSig = Buffer.alloc(4);
-    localSig.writeUInt32LE(0x04034b50, 0);
-    const entryHead = Buffer.alloc(6);
-    entryHead.writeUInt32LE(0x02014b50, 0);
-    entryHead.writeUInt16LE(20, 4); // 만든 버전 zip 2.0
-    const entryTail = Buffer.alloc(14); // 설명 길이, 디스크 번호, 속성은 0이고 끝 4바이트가 로컬 헤더 위치입니다
-    entryTail.writeUInt32LE(offset, 10);
-    parts.push(localSig, common, nameBytes, packed);
-    central.push(entryHead, common, entryTail, nameBytes);
-    offset += 30 + nameBytes.length + packed.length;
-  }
-  const centralBytes = Buffer.concat(central);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(files.length, 8);
-  end.writeUInt16LE(files.length, 10);
-  end.writeUInt32LE(centralBytes.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...parts, centralBytes, end]);
-}
-
 // 목적: 시트 하나짜리 엑셀 파일을 만듭니다.
 // 이유: 기록 파일을 엑셀에서 열자마자 날짜와 시각이 제 모양으로 보여야 합니다(DEC-21).
-// 방법: 내용 형식표, 관계 파일, 통합 문서, 스타일, 시트 XML을 만들어 zip으로 묶습니다. 시트 이름은 sheetName입니다.
+// 방법: 내용 형식표, 관계 파일, 통합 문서, 스타일, 시트 XML을 만들어 lib/zip.ts의 writeZip으로 묶습니다. 모두 새 항목이라 전부 deflate합니다. 시트 이름은 sheetName입니다.
 export async function writeXlsx(sheetName: string, columns: XlsxColumn[], rows: string[][]): Promise<Buffer> {
   const workbook = `${XML_HEAD}<workbook xmlns="${MAIN_NS}" xmlns:r="${DOC_REL_NS}">`
     + `<sheets><sheet name="${xmlText(sheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`;
-  return zip([
+  const files: [string, string][] = [
     ['[Content_Types].xml', CONTENT_TYPES_XML],
     ['_rels/.rels', ROOT_RELS_XML],
     ['xl/workbook.xml', workbook],
     ['xl/_rels/workbook.xml.rels', WORKBOOK_RELS_XML],
     ['xl/styles.xml', STYLES_XML],
     ['xl/worksheets/sheet1.xml', sheetXml(columns, rows)],
-  ]);
+  ];
+  return writeZip(files.map(([name, text]) => ({ name, data: Buffer.from(text, 'utf8'), source: null })));
 }

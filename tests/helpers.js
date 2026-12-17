@@ -256,4 +256,195 @@ function sheetRows(xml) {
   return rows;
 }
 
-module.exports = { ROOT, makeTempDir, removeDir, setClock, startServer, request, clients, lanAddress, pairDevice, fakeRoster, groupByLast4, readXlsx, sheetRows };
+// 목적: 이름과 내용 목록을 압축하지 않은(방식 0) zip으로 묶습니다.
+// 이유: 가짜 명부를 서버의 zip 코드(lib/zip.ts)와 다른 코드로 만들어야, 엔진이 다른 프로그램이 만든 zip도 읽고 그대로 옮기는지 시험할 수 있습니다.
+// 방법: 항목마다 로컬 헤더, 이름, 내용을 잇고 끝에 중앙 디렉터리와 끝 레코드를 붙입니다. 세 번째 값이 { descriptor: true }인 항목은 CRC와 크기를 로컬 헤더 대신 내용 뒤의 데이터 설명자에 둡니다(일부 프로그램이 이렇게 씁니다).
+function storedZip(files) {
+  const zlib = require('node:zlib');
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, content, options = {}] of files) {
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+    const nameBytes = Buffer.from(name, 'utf8');
+    const crc = zlib.crc32(data);
+    const flags = options.descriptor ? 0x8 : 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(10, 4);
+    local.writeUInt16LE(flags, 6);
+    local.writeUInt16LE(33, 12); // 1980-01-01
+    if (!options.descriptor) {
+      local.writeUInt32LE(crc, 14);
+      local.writeUInt32LE(data.length, 18);
+      local.writeUInt32LE(data.length, 22);
+    }
+    local.writeUInt16LE(nameBytes.length, 26);
+    const descriptor = Buffer.alloc(options.descriptor ? 16 : 0);
+    if (options.descriptor) {
+      descriptor.writeUInt32LE(0x08074b50, 0);
+      descriptor.writeUInt32LE(crc, 4);
+      descriptor.writeUInt32LE(data.length, 8);
+      descriptor.writeUInt32LE(data.length, 12);
+    }
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(10, 4);
+    entry.writeUInt16LE(10, 6);
+    entry.writeUInt16LE(flags, 8);
+    entry.writeUInt16LE(33, 14);
+    entry.writeUInt32LE(crc, 16);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(data.length, 24);
+    entry.writeUInt16LE(nameBytes.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    parts.push(local, nameBytes, data, descriptor);
+    central.push(entry, nameBytes);
+    offset += 30 + nameBytes.length + data.length + descriptor.length;
+  }
+  const centralBytes = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(centralBytes.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, centralBytes, end]);
+}
+
+// 가짜 명부의 모양입니다. 원장 명부의 양식(ACADEMY-REGISTER §4)을 가짜 이름으로 본떴습니다.
+const FAKE_REGISTER = {
+  sheet: '수업일지',
+  blockRows: 33,
+  tops: [1, 34, 67],
+  dates: ['2026-12-14', '2026-12-11', '2026-12-10'],
+  left: [['G1', '가온'], ['G1', '나래'], ['G3', '한별(초)'], ['G5', '다솜'], ['G6', '라온'], ['M2', '마루']],
+  right: [['M1', '바다', '새솔중'], ['M2', '한별(중)', '새솔중'], ['H1', '사랑', '푸른고'], ['H2', '아라', '푸른고']],
+};
+
+// 목적: 원장 명부와 같은 양식의 가짜 .xlsx를 이루는 부분(경로와 XML)을 만듭니다.
+// 이유: 실제 명부를 열지 않고(학생 이름이 들어 있음) 엑셀 엔진을 같은 모양의 파일로 시험해야 합니다. 시험마다 수식이나 그림을 끼워 넣을 수 있게 zip으로 묶기 전의 부분을 돌려줍니다.
+// 방법: 첫 시트에 33줄 간격의 날짜 블록 셋(최근 날짜가 맨 위)을 둡니다. 블록마다 제목 줄 B:K 병합과 mm"월" dd"일" 날짜, 둘째 줄 칸 제목, 왼쪽 1~4열과 오른쪽 13~18열 학생 줄, 채우기 색, 줄바꿈이 켜진 h:mm 서식의 글자 시각 칸을 넣습니다. 2·3번 시트는 비웁니다. [경로, XML] 목록을 돌려줍니다.
+function fakeRegisterParts() {
+  const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const PKG = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+  const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n';
+  const strings = [];
+  const s = (text) => {
+    const xml = `<si><t>${text}</t></si>`;
+    if (!strings.includes(xml)) strings.push(xml);
+    return strings.indexOf(xml);
+  };
+  const serial = (date) => {
+    const [y, m, d] = date.split('-').map(Number);
+    return Date.UTC(y, m - 1, d) / 86_400_000 + 25_569;
+  };
+  const col = (n) => (n > 26 ? String.fromCharCode(64 + Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + ((n - 1) % 26));
+  const text = (c, r, style, value) => `<c r="${col(c)}${r}" s="${style}" t="s"><v>${s(value)}</v></c>`;
+  const empty = (c, r, style) => `<c r="${col(c)}${r}" s="${style}"/>`;
+  // 학교 칸 하나는 서식이 섞인 글자(굵게 한 부분)와 읽는 법(rPh)이 든 공유 문자열입니다. 읽으면 '새솔중'이어야 합니다.
+  strings.push('<si><r><t>새솔</t></r><r><rPr><b/><sz val="11"/></rPr><t>중</t></r><rPh sb="0" eb="2"><t>セソル</t></rPh><phoneticPr fontId="0" type="noConversion"/></si>');
+  const richSchool = strings.length - 1;
+
+  const rows = [];
+  FAKE_REGISTER.tops.forEach((top, b) => {
+    const title = [`<c r="B${top}" s="1"><v>${serial(FAKE_REGISTER.dates[b])}</v></c>`];
+    for (let c = 3; c <= 11; c++) title.push(empty(c, top, 1));
+    rows.push(`<row r="${top}" spans="1:18" ht="24" customHeight="1">${title.join('')}</row>`);
+    const headers = [[1, '학년'], [2, '이름'], [3, '등하원\n시간'], [4, '숙제'], [13, '학년'], [14, '이름'], [15, '학교'], [16, '등원시간'], [17, '단어/문법숙제'], [18, '숙제']];
+    rows.push(`<row r="${top + 1}" spans="1:18" ht="33" customHeight="1">${headers.map(([c, h]) => text(c, top + 1, 2, h)).join('')}</row>`);
+    for (let i = 0; i < FAKE_REGISTER.left.length; i++) {
+      const r = top + 2 + i;
+      const [grade, name] = FAKE_REGISTER.left[i];
+      const cells = [text(1, r, 4, grade), text(2, r, i % 2 ? 5 : 4, name)];
+      if (b === 0 && i === 0) cells.push(text(3, r, 3, '15:00\n17:10'));
+      else if (b === 0 && i === 1) cells.push(text(3, r, 3, '14:50'));
+      else if (b === 0 && i === 2) cells.push(`<c r="C${r}" s="3"><v>36586</v></c>`); // 엑셀이 3-00을 2000년 3월로 바꿔 놓은 칸
+      else if (b === 1 && i === 0) cells.push(text(3, r, 3, '15:05\n17:00'));
+      else cells.push(empty(3, r, 3));
+      cells.push(b === 0 && i === 0 ? `<c r="D${r}" s="4" t="inlineStr"><is><t>O</t></is></c>` : empty(4, r, 4));
+      const right = FAKE_REGISTER.right[i];
+      if (right) {
+        cells.push(text(13, r, 4, right[0]), text(14, r, i % 2 ? 5 : 4, right[1]));
+        cells.push(b === 0 && i === 0 ? `<c r="O${r}" s="4" t="s"><v>${richSchool}</v></c>` : text(15, r, 4, right[2]));
+        cells.push(b === 0 && i === 0 ? text(16, r, 3, '16:00\n18:00') : empty(16, r, 3));
+        cells.push(empty(17, r, 4), empty(18, r, 4));
+      }
+      rows.push(`<row r="${r}" spans="1:18" ht="30" customHeight="1">${cells.join('')}</row>`);
+    }
+    // 칸은 없고 높이만 있는 줄입니다. 엑셀은 이런 줄을 닫는 태그 없이 쓰기도 합니다.
+    rows.push(`<row r="${top + 20}" ht="15" customHeight="1"/>`);
+  });
+  const lastRow = FAKE_REGISTER.tops.at(-1) + 20;
+  const merges = FAKE_REGISTER.tops.map((top) => `<mergeCell ref="B${top}:K${top}"/>`).join('');
+  const widths = [[1, 5], [2, 10], [3, 9], [4, 6], [13, 5], [14, 10], [15, 12], [16, 9], [17, 14], [18, 6]];
+  const sheet1 = `${HEAD}<worksheet xmlns="${MAIN}" xmlns:r="${REL}">`
+    + `<dimension ref="A1:R${lastRow}"/>`
+    + '<sheetViews><sheetView tabSelected="1" workbookViewId="0"><selection activeCell="A1" sqref="A1"/></sheetView></sheetViews>'
+    + '<sheetFormatPr defaultRowHeight="16.5"/>'
+    + `<cols>${widths.map(([c, w]) => `<col min="${c}" max="${c}" width="${w}" customWidth="1"/>`).join('')}</cols>`
+    + `<sheetData>${rows.join('')}</sheetData>`
+    + `<mergeCells count="${FAKE_REGISTER.tops.length}">${merges}</mergeCells>`
+    + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
+    + '<ignoredErrors><ignoredError sqref="C3:C8 P3:P6" numberStoredAsText="1"/></ignoredErrors>'
+    + '</worksheet>';
+  const emptySheet = `${HEAD}<worksheet xmlns="${MAIN}" xmlns:r="${REL}"><dimension ref="A1"/>`
+    + '<sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="16.5"/><sheetData/>'
+    + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>';
+  const styles = `${HEAD}<styleSheet xmlns="${MAIN}">`
+    + '<numFmts count="1"><numFmt numFmtId="164" formatCode="mm&quot;월&quot; dd&quot;일&quot;"/></numFmts>'
+    + '<fonts count="2"><font><sz val="11"/><name val="맑은 고딕"/><family val="3"/><charset val="129"/></font>'
+    + '<font><b/><sz val="14"/><name val="맑은 고딕"/><family val="3"/><charset val="129"/></font></fonts>'
+    + '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+    + '<fill><patternFill patternType="solid"><fgColor rgb="FFD0E0E3"/><bgColor indexed="64"/></patternFill></fill>'
+    + '<fill><patternFill patternType="solid"><fgColor rgb="FFEFEFEF"/><bgColor indexed="64"/></patternFill></fill></fills>'
+    + '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>'
+    + '<border><left style="thin"><color indexed="64"/></left><right style="thin"><color indexed="64"/></right>'
+    + '<top style="thin"><color indexed="64"/></top><bottom style="thin"><color indexed="64"/></bottom><diagonal/></border></borders>'
+    + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"><alignment vertical="center"/></xf></cellStyleXfs>'
+    + '<cellXfs count="6">'
+    + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"><alignment vertical="center"/></xf>'
+    + '<xf numFmtId="164" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+    + '<xf numFmtId="0" fontId="0" fillId="2" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>'
+    + '<xf numFmtId="20" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>'
+    + '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+    + '<xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+    + '</cellXfs>'
+    + '<cellStyles count="1"><cellStyle name="표준" xfId="0" builtinId="0"/></cellStyles>'
+    + '</styleSheet>';
+  const sst = `${HEAD}<sst xmlns="${MAIN}" count="${strings.length}" uniqueCount="${strings.length}">${strings.join('')}</sst>`;
+  const workbook = `${HEAD}<workbook xmlns="${MAIN}" xmlns:r="${REL}"><bookViews><workbookView/></bookViews>`
+    + `<sheets><sheet name="${FAKE_REGISTER.sheet}" sheetId="1" r:id="rId1"/><sheet name="Sheet2" sheetId="2" r:id="rId2"/><sheet name="Sheet3" sheetId="3" r:id="rId3"/></sheets>`
+    + '<calcPr calcId="191029"/></workbook>';
+  const workbookRels = `${HEAD}<Relationships xmlns="${PKG}">`
+    + [1, 2, 3].map((i) => `<Relationship Id="rId${i}" Type="${REL}/worksheet" Target="worksheets/sheet${i}.xml"/>`).join('')
+    + `<Relationship Id="rId4" Type="${REL}/styles" Target="styles.xml"/>`
+    + `<Relationship Id="rId5" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/>`
+    + '</Relationships>';
+  const contentTypes = `${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
+    + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    + '<Default Extension="xml" ContentType="application/xml"/>'
+    + `<Override PartName="/xl/workbook.xml" ContentType="${TYPE}.sheet.main+xml"/>`
+    + [1, 2, 3].map((i) => `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${TYPE}.worksheet+xml"/>`).join('')
+    + `<Override PartName="/xl/styles.xml" ContentType="${TYPE}.styles+xml"/>`
+    + `<Override PartName="/xl/sharedStrings.xml" ContentType="${TYPE}.sharedStrings+xml"/>`
+    + '</Types>';
+  return [
+    ['[Content_Types].xml', contentTypes],
+    ['_rels/.rels', `${HEAD}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', workbook],
+    ['xl/_rels/workbook.xml.rels', workbookRels],
+    ['xl/worksheets/sheet1.xml', sheet1],
+    ['xl/worksheets/sheet2.xml', emptySheet],
+    ['xl/worksheets/sheet3.xml', emptySheet],
+    ['xl/styles.xml', styles],
+    ['xl/sharedStrings.xml', sst],
+  ];
+}
+
+module.exports = {
+  ROOT, makeTempDir, removeDir, setClock, startServer, request, clients, lanAddress, pairDevice, fakeRoster, groupByLast4, readXlsx, sheetRows,
+  storedZip, FAKE_REGISTER, fakeRegisterParts,
+};

@@ -28,6 +28,9 @@ export const PAGE_CLOSE_GRACE_MS = 5_000; // 교사 화면이 모두 닫힌 뒤 
 export const MAX_OPEN_PAGES = 50;
 export const EXCEL_EPOCH_OFFSET_DAYS = 25_569; // 엑셀 날짜 값은 1899-12-30부터 센 날수라, 1970-01-01이 25569입니다
 export const ZIP_DOS_DATE = (1 << 5) | 1; // 1980-01-01. 기록 파일(zip) 안 항목의 수정 날짜는 쓰이지 않아 고정합니다
+export const EXCEL_MAX_ROW = 1_048_576; // 엑셀 시트의 줄 수 한도
+export const EXCEL_MAX_COL = 16_384; // 엑셀 시트의 열 수 한도(XFD)
+export const ZIP_ENTRY_MAX = 32_000_000; // 바깥 zip(학원 명부)의 항목 하나를 풀 수 있는 최대 크기. 지금 명부 전체가 약 49KB이고, 손상된 파일이 메모리를 다 쓰지 않게 막습니다
 export const BODY_MAX = 64_000; // 500명 한 번 붙여넣기(반 이름이 길면 약 40KB)가 들어가는 크기. 끝없는 요청에 메모리가 바닥나지 않게 상한은 둡니다
 
 export const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
