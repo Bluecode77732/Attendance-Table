@@ -8,6 +8,8 @@ const ACADEMY_NAME_MAX = 15;
 const POLL_MS = 2000;
 const PASTE_BYTES_MAX = 63_000; // 서버의 요청 크기 한도(64KB) 안에 들어가게 미리 막습니다
 const NOTICE_MS = 15_000; // 오른쪽 아래 알림 팝업은 쌓였든 혼자든 15초 뒤 사라집니다(2026-12-16 개발자 답)
+const MAX_VISITS = 10; // 서버의 하루 방문 한도(MAX_VISITS_PER_DAY)와 같습니다
+const TODAY_CHANGED = '수정 도중 학생이 출결을 한 관계로, 수정하는 창을 닫고 다시 열어 수정해 주세요.'; // 2026-12-17 개발자가 정한 문구
 
 const grid = document.getElementById('grid');
 const summaryEl = document.getElementById('summary');
@@ -24,6 +26,8 @@ const studentTitle = document.getElementById('student-title');
 const phoneInput = document.getElementById('phone-input');
 const studentClassesEl = document.getElementById('student-classes');
 const studentNoClass = document.getElementById('student-no-class');
+const todayRowsEl = document.getElementById('today-rows');
+const todayError = document.getElementById('today-error');
 const classesDialog = document.getElementById('classes-dialog');
 const classListEl = document.getElementById('class-list');
 const classNewInput = document.getElementById('class-new');
@@ -51,6 +55,9 @@ let editingId = null;
 let academyEditing = false;
 let swallowGridClick = false;
 let dialogStudentId = null;
+let todayOpened = null; // 정보 창을 열 때 읽은 오늘 방문 { id, date, visits }. 저장 직전 비교의 기준입니다
+let todayLoad = 0;
+let todaySaving = false;
 let slide = '';
 let drawnQrUrl;
 let drawnDeviceIds = null;
@@ -502,15 +509,100 @@ function removeStudent(student) {
   act('/api/delete', { id: student.id });
 }
 
-// 목적: 학생의 번호·반·퇴원 창을 엽니다.
-// 이유: 칸에는 버튼을 많이 둘 수 없어서, 자주 쓰지 않는 설정은 창 하나에 모읍니다.
-// 방법: 열 학생 id를 기억하고, 창 내용을 그린 뒤 번호 칸에 지금 번호를 넣습니다.
+// 목적: 학생의 번호·반·오늘 시각·퇴원 창을 엽니다.
+// 이유: 칸에는 버튼을 많이 둘 수 없어서, 자주 쓰지 않는 설정은 창 하나에 모읍니다. 오늘 시각도 칸에 버튼을 더하지 않고 이 창에 두었습니다(2026-12-17 개발자 답).
+// 방법: 열 학생 id를 기억하고, 창 내용을 그린 뒤 번호 칸에 지금 번호를 넣고 창을 엽니다. 오늘 방문은 연 뒤에 서버에서 읽어 그립니다.
 function openStudentDialog(id) {
   dialogStudentId = id;
   const student = students.find((s) => s.id === id);
   phoneInput.value = student && student.phone ? student.phone : '';
   drawStudentDialog();
   studentDialog.showModal();
+  loadToday(id);
+}
+
+// 목적: 한 학생의 하루 방문 목록을 서버에서 읽습니다.
+// 이유: 현황판 상태에는 학생마다 마지막 방문만 있습니다. 창을 열 때와 저장 직전에 같은 방법으로 읽어야 둘을 비교할 수 있습니다.
+// 방법: 그 날짜가 든 달의 기록(/api/records?month=)을 받아 그 날짜와 학생의 방문만 꺼냅니다. 없으면 빈 목록입니다.
+async function fetchVisits(date, id) {
+  const data = await api(`/api/records?month=${date.slice(0, 7)}`);
+  return data.days[date]?.[id] ?? [];
+}
+
+// 목적: 정보 창에 학생의 오늘 방문을 시각 입력 줄로 그립니다.
+// 이유: 학원이 기록 화면을 열지 않고 현황판에서 시각을 고치길 원했습니다(BOARD-REQUESTS R1). 오늘만 고치고, 다른 날짜는 기록 화면에서 고칩니다(2026-12-17 개발자 답).
+// 방법: 서버의 오늘(state.today) 방문을 읽어 todayOpened에 기억하고 줄을 만듭니다. 기록이 없으면 빈 줄 하나로 시작합니다. 읽는 사이 창을 닫거나 다시 열었으면 그리지 않습니다. 읽지 못하면 사유를 창 안에 보입니다.
+async function loadToday(id) {
+  const ticket = ++todayLoad;
+  const date = state.today;
+  todayOpened = null;
+  todayRowsEl.replaceChildren();
+  todayError.textContent = '';
+  let visits;
+  try {
+    visits = await fetchVisits(date, id);
+  } catch (e) {
+    if (ticket === todayLoad) todayError.textContent = e.message;
+    return;
+  }
+  if (ticket !== todayLoad || !studentDialog.open) return;
+  todayOpened = { id, date, visits };
+  for (const v of visits) addTodayRow(v.in, v.out ?? '');
+  if (visits.length === 0) addTodayRow('', '');
+}
+
+// 목적: 오늘 시각 칸에 방문 한 줄(등원, 하원, 삭제)을 더합니다.
+// 이유: 하루에 두 번 온 학생도 있습니다. 기록 화면의 고치기 창과 같은 모양이라 교사가 따로 배울 것이 없습니다.
+// 방법: time 입력 두 개와 삭제 버튼을 만듭니다. MAX_VISITS(10)줄을 넘기지 않습니다.
+function addTodayRow(inTime, outTime) {
+  if (todayRowsEl.children.length >= MAX_VISITS) return;
+  const row = document.createElement('div');
+  row.className = 'visit-row';
+  const field = (role, label, value) => {
+    const wrap = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'time';
+    input.className = 'field';
+    input.value = value;
+    input.dataset.role = role;
+    wrap.append(`${label} `, input);
+    return wrap;
+  };
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn danger';
+  remove.textContent = '삭제';
+  remove.addEventListener('click', () => row.remove());
+  row.append(field('in', '등원', inTime), field('out', '하원', outTime), remove);
+  todayRowsEl.append(row);
+}
+
+// 목적: 정보 창에서 고친 오늘 방문을 저장합니다.
+// 이유: 저장은 그날 목록을 통째로 바꿉니다. 창을 연 사이 출석 기기로 들어온 출석을 덮어쓰면 그 출석이 말없이 사라지므로 막습니다(2026-12-17 개발자 답).
+// 방법: 등원이 빈 줄은 빼고, 모두 비었으면 confirm으로 묻습니다. 저장 직전에 오늘 방문을 다시 읽어 창을 열 때와 다르면 저장하지 않고 다시 열라고 알립니다. 같으면 /api/records/edit로 보내 새 상태를 그리고, 서버가 순서나 형식을 거절하면 그 사유를 창 안에 보입니다. 저장한 목록이 다음 비교의 기준입니다. 저장하는 동안 다시 누르면 무시합니다. 두 번째 누름이 첫 저장을 새 출석으로 잘못 볼 수 있어서입니다.
+async function saveToday() {
+  const opened = todayOpened;
+  if (!opened || todaySaving) return;
+  const visits = [...todayRowsEl.children]
+    .map((row) => ({ in: row.querySelector('[data-role="in"]').value, out: row.querySelector('[data-role="out"]').value || null }))
+    .filter((v) => v.in !== '');
+  if (visits.length === 0 && !confirm('오늘 기록을 모두 지울까요?')) return;
+  todayError.textContent = '';
+  todaySaving = true;
+  try {
+    const current = await fetchVisits(opened.date, opened.id);
+    if (JSON.stringify(current) !== JSON.stringify(opened.visits)) {
+      todayError.textContent = TODAY_CHANGED;
+      return;
+    }
+    applyState(await api('/api/records/edit', { date: opened.date, id: opened.id, visits }));
+    if (todayOpened === opened) todayOpened = { ...opened, visits };
+    showToast('시각을 저장했어요.', 2500, 'info');
+  } catch (e) {
+    todayError.textContent = e.message;
+  } finally {
+    todaySaving = false;
+  }
 }
 
 // 목적: 학생 창의 제목과 반 체크 상자를 그립니다.
@@ -1003,6 +1095,8 @@ phoneInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.isComposing) savePhone();
 });
 studentClassesEl.addEventListener('change', saveClasses);
+document.getElementById('today-add').addEventListener('click', () => addTodayRow('', ''));
+document.getElementById('today-save').addEventListener('click', saveToday);
 document.getElementById('student-leave').addEventListener('click', leaveStudent);
 
 document.getElementById('open-classes').addEventListener('click', () => openDialog(classesDialog, drawClassList));

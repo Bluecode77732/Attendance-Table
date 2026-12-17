@@ -52,6 +52,14 @@
     <div class="row"><span class="row-label"><b>반</b></span></div>
     <div id="student-classes" class="checks"></div>
     <p id="student-no-class" class="note" hidden>아직 반이 없어요. '반 관리'에서 먼저 만들어 주세요.</p>
+    <div class="row"><span class="row-label"><b>오늘 시각</b></span></div>
+    <p class="note">잘못 찍힌 시각을 고친 뒤 '시각 저장'을 눌러 주세요. 다른 날짜는 '기록 보기'에서 고칠 수 있어요.</p>
+    <div id="today-rows"></div>
+    <div class="row">
+      <button id="today-add" class="btn" type="button">방문 추가</button>
+      <button id="today-save" class="btn" type="button">시각 저장</button>
+    </div>
+    <p id="today-error" class="error" role="alert"></p>
     <div class="dialog-foot">
       <button id="student-leave" class="btn danger" type="button">퇴원 처리</button>
       <button class="btn" type="button" data-close>닫기</button>

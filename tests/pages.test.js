@@ -430,6 +430,92 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     assert.match(cls, /\bin\b/);
   });
 
+  // 목적: 정보 창의 오늘 시각 시험들이 함께 쓰는 도구입니다.
+  // 이유: 세 시험이 같은 학생(차카타)의 정보 창을 열고, 창의 줄과 서버의 오늘 방문을 비교합니다.
+  // 방법: 오늘 날짜와 학생 id는 서버 상태에서 읽고, 방문은 기록 API에서, 창의 줄은 입력칸 값에서 읽습니다.
+  const todayTools = async () => {
+    const { today, students } = (await api.teacher('/api/state')).json;
+    const id = students.find((s) => s.name === '차카타').id;
+    return {
+      id,
+      visits: async () => (await api.teacher(`/api/records?month=${today.slice(0, 7)}`)).json.days[today]?.[id] ?? [],
+      rows: () => board.evaluate(`[...document.querySelectorAll('#today-rows .visit-row')].map((r) => [r.querySelector('[data-role="in"]').value, r.querySelector('[data-role="out"]').value])`),
+      error: () => board.evaluate(`document.getElementById('today-error').textContent`),
+      open: async () => {
+        await board.evaluate(`document.querySelector('.cell[data-id="${id}"] [data-act="info"]').click()`);
+        await wait(600);
+      },
+      setIn: (value) => board.evaluate(`document.querySelector('#today-rows [data-role="in"]').value = '${value}'`),
+      setOut: (value) => board.evaluate(`document.querySelector('#today-rows [data-role="out"]').value = '${value}'`),
+      save: async () => {
+        await board.evaluate(`document.getElementById('today-save').click()`);
+        await wait(800);
+      },
+    };
+  };
+
+  it('정보 창에서 오늘 시각을 고치면 현황판과 기록에 반영되고, 잘못된 순서는 창 안에 사유를 보여 줘요', async () => {
+    const t = await todayTools();
+    await t.open();
+    assert.deepEqual(await t.rows(), (await t.visits()).map((v) => [v.in, v.out ?? '']), '창을 열면 오늘 방문이 줄로 보여요');
+    assert.equal((await t.rows()).length, 1);
+
+    await t.setIn('00:01');
+    await t.save();
+    assert.deepEqual(await t.visits(), [{ in: '00:01', out: null }]);
+    assert.equal(await t.error(), '');
+    assert.equal(await board.evaluate(`document.querySelector('.cell[data-id="${t.id}"] .status').textContent`), '등원 00:01', '현황판 칸에도 고친 시각이 보여요');
+
+    await t.setOut('00:00');
+    await t.save();
+    assert.match(await t.error(), /하원 시각이 등원 시각보다 빠릅니다/);
+    assert.deepEqual(await t.visits(), [{ in: '00:01', out: null }], '틀린 시각은 저장되지 않아요');
+
+    for (let i = 0; i < 12; i++) await board.evaluate(`document.getElementById('today-add').click()`);
+    assert.equal((await t.rows()).length, 10, '방문 줄은 10줄까지예요');
+    await board.evaluate(`document.getElementById('student-dialog').close()`);
+  });
+
+  it('정보 창을 연 사이 출석 기기로 출석하면 저장하지 않고 창을 다시 열라고 알려 줘요', async () => {
+    const t = await todayTools();
+    await t.open();
+    assert.equal(await t.error(), '', '다시 열면 앞의 오류 문구는 지워져요');
+    assert.deepEqual(await t.rows(), [['00:01', '']]);
+
+    await kiosk.evaluate(`'8888'.split('').forEach((d) => document.querySelector('.key[data-key="' + d + '"]').click())`);
+    await wait(600);
+    assert.equal(await kiosk.evaluate(`document.getElementById('result-big').textContent`), '차카타 하원했어요');
+    await kiosk.evaluate(`document.getElementById('result').click()`);
+    const [{ out }] = await t.visits();
+    assert.match(out, /^\d\d:\d\d$/);
+
+    await t.setIn('00:05');
+    await t.save();
+    assert.equal(await t.error(), '수정 도중 학생이 출결을 한 관계로, 수정하는 창을 닫고 다시 열어 수정해 주세요.');
+    assert.deepEqual(await t.visits(), [{ in: '00:01', out }], '출석 기기로 찍은 하원이 지워지지 않아요');
+
+    await board.evaluate(`document.getElementById('student-dialog').close()`);
+    await t.open();
+    assert.deepEqual(await t.rows(), [['00:01', out]], '다시 열면 새 출석이 보여요');
+    await t.setIn('00:05');
+    await t.save();
+    assert.equal(await t.error(), '');
+    assert.deepEqual(await t.visits(), [{ in: '00:05', out }]);
+    await board.evaluate(`document.getElementById('student-dialog').close()`);
+  });
+
+  it('정보 창에서 오늘 방문을 모두 지우고 저장하면 먼저 묻고, 확인하면 오늘 기록을 지워요', async () => {
+    const t = await todayTools();
+    await t.open();
+    await board.evaluate(`{ window.askedConfirm = []; window.confirm = (text) => { window.askedConfirm.push(text); return true; }; }`);
+    await board.evaluate(`document.querySelectorAll('#today-rows .visit-row button').forEach((b) => b.click())`);
+    await t.save();
+    assert.deepEqual(await board.evaluate(`window.askedConfirm`), ['오늘 기록을 모두 지울까요?']);
+    assert.deepEqual(await t.visits(), []);
+    assert.match(await board.evaluate(`document.querySelector('.cell[data-id="${t.id}"]').className`), /\babsent\b/, '현황판 칸이 미등원으로 돌아가요');
+    await board.evaluate(`document.getElementById('student-dialog').close()`);
+  });
+
   it('퇴원 처리하면 현황판에서 빠지고 퇴원생 목록에 나와요', async () => {
     await board.evaluate(`[...document.querySelectorAll('.cell[data-id]')].find((c) => c.textContent.includes('사아자')).querySelector('[data-act="info"]').click()`);
     await board.evaluate(`document.getElementById('student-leave').click()`);
