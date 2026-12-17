@@ -2,7 +2,7 @@
 // 사용처: public/index.html이 common.js 다음에 부릅니다.
 // 근거: HTML 안 스크립트를 막는 보안 정책(CSP)을 켜려고 index.html에서 옮겼습니다(DEC-14).
 
-const PER_PAGE = 8;
+const PER_PAGE = 12; // 4열 3행. 한 시간에 10명 넘게 올 때도 한 쪽에 보이게 8에서 늘렸습니다(2026-12-16 개발자 답)
 const NAME_MAX = 12;
 const ACADEMY_NAME_MAX = 15;
 const POLL_MS = 2000;
@@ -43,6 +43,7 @@ const deviceListEl = document.getElementById('device-list');
 
 let state = null;
 let students = [];
+let shownClasses = [];
 let rev = 0;
 let page = 0;
 let classFilter = 'all';
@@ -121,15 +122,22 @@ function visibleStudents() {
 }
 
 // 목적: 학생 목록에서 "화면 구조가 바뀌었는지"를 판단할 키를 만듭니다.
-// 이유: 이름, 반, 퇴원, 번호 유무가 바뀐 때만 칸을 다시 만들고, 출석 색과 시각만 바뀐 때는 제자리에서 칠해야 마우스를 올린 칸이 깜빡이지 않습니다.
-// 방법: id, 이름, 퇴원 여부, 번호 유무, 반 목록을 이어 붙인 문자열(출석 상태는 제외).
-function structureKey(list) {
-  return list.map((s) => `${s.id}|${s.name}|${s.left ? 1 : 0}|${s.phone ? 1 : 0}|${s.classIds.join(',')}`).join('\n');
+// 이유: 이름, 반, 퇴원, 번호 유무가 바뀐 때만 칸을 다시 만들고, 출석 색과 시각만 바뀐 때는 제자리에서 칠해야 마우스를 올린 칸이 깜빡이지 않습니다. 칸에 반 이름이 보이므로 반 이름만 바꿔도 칸을 다시 만들어야 합니다.
+// 방법: id, 이름, 퇴원 여부, 번호 유무, 칸에 보일 반 이름을 이어 붙인 문자열(출석 상태는 제외). 반 이름은 그 학생 목록과 함께 받은 반 목록에서 찾습니다.
+function structureKey(list, classes) {
+  return list.map((s) => `${s.id}|${s.name}|${s.left ? 1 : 0}|${s.phone ? 1 : 0}|${classNamesOf(s, classes).join(',')}`).join('\n');
+}
+
+// 목적: 학생이 속한 반의 이름을 반 목록 순서로 돌려줍니다.
+// 이유: 칸의 반 이름과 반 선택 목록의 순서가 같아야 찾기 쉽습니다.
+// 방법: 반 목록을 차례로 보며 학생의 classIds에 든 반만 고릅니다.
+function classNamesOf(student, classes) {
+  return classes.filter((c) => student.classIds.includes(c.id)).map((c) => c.name);
 }
 
 // 목적: 서버가 준 최신 상태를 화면에 반영합니다.
 // 이유: 폴링 응답과 교사 동작 응답이 모두 이 한 경로로 화면을 갱신해야 서로 어긋나지 않습니다.
-// 방법: 옛 응답(rev가 작음)은 버립니다. 이름 입력 중이면 입력창이 날아가지 않게 학생 목록과 칸 갱신은 건너뜁니다. 구조가 같으면 색만, 다르면 전체를 다시 그립니다. 반 선택과 열린 창은 학생 목록을 바꾼 뒤에 맞춥니다. 학원 이름과 저장 실패 안내는 이름을 고치는 중에도 맞춥니다.
+// 방법: 옛 응답(rev가 작음)은 버립니다. 이름 입력 중이면 입력창이 날아가지 않게 학생 목록과 칸 갱신은 건너뜁니다. 구조(학생과 칸에 보일 반 이름)가 같으면 색만, 다르면 전체를 다시 그립니다. 다음 비교를 위해 학생 목록과 함께 받은 반 목록도 기억합니다. 반 선택과 열린 창은 학생 목록을 바꾼 뒤에 맞춥니다. 학원 이름과 저장 실패 안내는 이름을 고치는 중에도 맞춥니다.
 function applyState(next) {
   if (next.rev < rev) return;
   state = next;
@@ -137,8 +145,9 @@ function applyState(next) {
   drawSaveError();
   if (editingId === null) {
     rev = next.rev;
-    const structural = structureKey(next.students) !== structureKey(students);
+    const structural = structureKey(next.students, next.classes) !== structureKey(students, shownClasses);
     students = next.students;
+    shownClasses = next.classes;
     const filterReset = updateClassFilter();
     if (structural || filterReset) {
       render();
@@ -197,7 +206,7 @@ function updateClassFilter() {
   return reset;
 }
 
-// 목적: 현재 페이지의 8칸과 머리글을 화면에 그립니다.
+// 목적: 현재 페이지의 PER_PAGE(12)칸과 머리글을 화면에 그립니다.
 // 이유: 페이지 이동, 반 선택, 추가, 삭제, 이름 수정, 구조 변경이 모두 같은 그리기 경로를 씁니다.
 // 방법: 보일 학생 중 해당 구간 칸 → 마지막 페이지면 추가 칸 → 나머지는 빈 칸, 이동이면 슬라이드 애니메이션.
 function render() {
@@ -230,7 +239,7 @@ function render() {
 
 // 목적: 전체 페이지 수를 계산합니다.
 // 이유: 마지막 페이지에는 늘 "학생 추가" 칸이 들어갈 자리가 있어야 합니다.
-// 방법: 지금 보이는 학생이 8명으로 딱 차면 추가 칸만 있는 페이지가 하나 더 생기도록 floor(n/8)+1.
+// 방법: 지금 보이는 학생이 PER_PAGE(12)의 배수로 딱 차면 추가 칸만 있는 페이지가 하나 더 생기도록 floor(n/PER_PAGE)+1.
 function pageCount() {
   return Math.floor(visibleStudents().length / PER_PAGE) + 1;
 }
@@ -247,9 +256,9 @@ function updateHeader() {
   nextBtn.disabled = page === pageCount() - 1;
 }
 
-// 목적: 학생 한 명의 칸(이름, 출석 토글, 번호 없음 표시, 수정·정보·삭제 버튼)을 만듭니다.
-// 이유: 이름 크게 + 등원 초록, 미등원 빨강, 하원 회색이라는 화면의 핵심 단위입니다.
-// 방법: 전체를 덮는 토글 버튼과 별도의 액션 버튼을 형제로 둡니다(버튼 안에 버튼을 넣지 않음). 이름은 textContent로 넣습니다. 번호가 없는 학생에게만 "번호 없음" 표시를 붙입니다.
+// 목적: 학생 한 명의 칸(반 이름, 이름, 출석 토글, 번호 없음 표시, 수정·정보·삭제 버튼)을 만듭니다.
+// 이유: 이름 크게 + 등원 초록, 미등원 회색, 하원 빨강이라는 화면의 핵심 단위입니다. 시간대가 다른 학생을 구별하도록 이름 위에 반 이름을 둡니다(2026-12-17 개발자 답).
+// 방법: 전체를 덮는 토글 버튼과 별도의 액션 버튼을 형제로 둡니다(버튼 안에 버튼을 넣지 않음). 반 이름과 이름은 textContent로 넣습니다. 반 이름은 반마다 한 덩어리로 두어 줄이 반과 반 사이에서만 바뀌고, 두 줄을 넘으면 CSS가 자릅니다. 이름 글자 수를 --chars로 넘겨 CSS가 칸 폭에 맞게 줄이게 합니다. 번호가 없는 학생에게만 "번호 없음" 표시를 붙입니다.
 function buildCell(student) {
   const cell = document.createElement('div');
   cell.className = 'cell';
@@ -264,9 +273,23 @@ function buildCell(student) {
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'toggle';
+  const classNames = classNamesOf(student, state.classes);
+  if (classNames.length > 0) {
+    const classes = document.createElement('span');
+    classes.className = 'classes';
+    classNames.forEach((text, i) => {
+      const one = document.createElement('span');
+      one.className = 'class';
+      one.textContent = i < classNames.length - 1 ? `${text} ·` : text;
+      if (i > 0) classes.append(' ');
+      classes.append(one);
+    });
+    toggle.append(classes);
+  }
   const name = document.createElement('span');
   name.className = 'name';
   name.textContent = student.name;
+  name.style.setProperty('--chars', String([...student.name].length));
   const status = document.createElement('span');
   status.className = 'status';
   toggle.append(name, status);
@@ -313,7 +336,7 @@ function buildPillButton(act, text, label) {
 }
 
 // 목적: 마지막 페이지의 빈 자리에 "학생 추가" 칸을 만듭니다.
-// 이유: 8칸을 넘는 학생은 새 페이지로 이어져야 해서 추가 경로가 필요합니다.
+// 이유: 한 페이지(PER_PAGE칸)를 넘는 학생은 새 페이지로 이어져야 해서 추가 경로가 필요합니다.
 // 방법: 점선 칸 하나. 평소엔 흐리게 있다가 마우스를 올리면 서서히 또렷해집니다.
 function buildAddCell() {
   const cell = document.createElement('div');
@@ -333,7 +356,7 @@ function buildAddCell() {
 }
 
 // 목적: 학생이 없는 남는 칸을 만듭니다.
-// 이유: 마지막 페이지도 8칸 격자가 무너지지 않아야 접힌 종이 느낌이 유지됩니다.
+// 이유: 마지막 페이지도 PER_PAGE칸 격자가 무너지지 않아야 접힌 종이 느낌이 유지됩니다.
 // 방법: 눈에 띄지 않는 빈 div를 스크린리더에서 숨깁니다.
 function buildEmptyCell() {
   const cell = document.createElement('div');
@@ -368,8 +391,8 @@ function buildEditor(student) {
 }
 
 // 목적: 칸의 색, 상태 글자(시각 포함), aria 설명을 학생 데이터에 맞춥니다.
-// 이유: 그릴 때와 서버 상태가 바뀔 때 같은 모양이 나와야 하고, 제자리 갱신이어야 포커스가 안 날아갑니다.
-// 방법: absent/in/out 클래스를 갈아 끼우고, 상태 글자를 "미등원", "등원 14:02", "하원 17:40"으로 바꿉니다.
+// 이유: 그릴 때와 서버 상태가 바뀔 때 같은 모양이 나와야 하고, 제자리 갱신이어야 포커스가 안 날아갑니다. 화면을 읽어 주는 프로그램도 반 이름을 들어야 칸에 보이는 것과 같습니다.
+// 방법: absent/in/out 클래스를 갈아 끼우고, 상태 글자를 "미등원", "등원 14:02", "하원 17:40"으로 바꿉니다. aria 설명은 "이름(반 이름) 상태" 순서이고, 반 이름은 칸에 그린 글자를 그대로 씁니다.
 function paintCell(cell, student) {
   for (const status of ['absent', 'in', 'out']) cell.classList.toggle(status, student.status === status);
   const toggle = cell.querySelector('.toggle');
@@ -378,7 +401,9 @@ function paintCell(cell, student) {
     : student.status === 'out' ? `하원 ${student.outTime}`
     : '미등원';
   toggle.querySelector('.status').textContent = text;
-  toggle.setAttribute('aria-label', `${student.name} ${text}. 누르면 다음 상태로 바뀌어요.`);
+  const classes = toggle.querySelector('.classes');
+  const who = classes ? `${student.name}(${classes.textContent})` : student.name;
+  toggle.setAttribute('aria-label', `${who} ${text}. 누르면 다음 상태로 바뀌어요.`);
 }
 
 // 목적: 지금 화면의 모든 학생 칸 색을 최신 출석 상태로 맞춥니다.
@@ -937,7 +962,7 @@ function openDialog(dialog, draw) {
 }
 
 // 목적: 페이지를 앞뒤로 넘깁니다.
-// 이유: 8명을 넘는 학생을 옆 페이지로 보기 위해서입니다.
+// 이유: 한 페이지(PER_PAGE명)를 넘는 학생을 옆 페이지로 보기 위해서입니다.
 // 방법: 범위 안으로 보정하고 바뀔 때만, 방향에 맞는 슬라이드 클래스를 예약한 뒤 렌더.
 function goPage(delta) {
   const target = Math.min(Math.max(page + delta, 0), pageCount() - 1);

@@ -294,13 +294,16 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     await board.evaluate(`document.getElementById('paste-dialog').close()`);
   });
 
-  it('현황판이 학생 칸, 번호 없음 표시, 반 선택을 그려요', async () => {
+  it('현황판이 학생 칸, 이름 위 반 이름, 번호 없음 표시, 반 선택을 그려요', async () => {
     await board.go(`http://localhost:${server.port}/`);
     assert.equal(await board.evaluate(`document.querySelectorAll('.cell[data-id]').length`), 2);
+    assert.deepEqual(await board.evaluate(`[...document.querySelectorAll('.cell[data-id]')].map((c) => c.querySelector('.classes')?.textContent ?? '')`), ['3시 타임', '7시 타임']);
+    assert.equal(await board.evaluate(`document.querySelector('.cell[data-id] .classes').nextElementSibling.className`), 'name', '반 이름은 이름 바로 위에 있어요');
     assert.equal(await board.evaluate(`[...document.getElementById('class-filter').options].map((o) => o.text).join('|')`), '반 전체|3시 타임|7시 타임');
     await board.evaluate(`document.querySelector('.cell[data-id] .toggle').click()`);
     await wait(500);
     assert.match(await board.evaluate(`document.querySelector('.cell[data-id] .status').textContent`), /^등원 \d\d:\d\d$/);
+    assert.match(await board.evaluate(`document.querySelector('.cell[data-id] .toggle').getAttribute('aria-label')`), /^사아자\(3시 타임\) 등원 \d\d:\d\d\. /, '화면 읽기에도 반 이름이 들어가요');
   });
 
   it('학원 이름을 고치다 학생 칸을 눌러 끝내도 그 학생 출석은 바뀌지 않고, 끝난 뒤의 클릭은 출석을 바꿔요', async () => {
@@ -589,6 +592,7 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
 
 describe('화면 — 60명', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
   const COUNT = 60;
+  const PER_PAGE = 12; // 4열 3행(2026-12-16 개발자 답, docs/BOARD-REQUESTS §4)
   const rows = fakeRoster(COUNT);
   let server;
   let api;
@@ -645,22 +649,110 @@ describe('화면 — 60명', { skip: BROWSER ? false : 'Chrome이나 Edge가 없
     assert.equal((await api.teacher('/api/state')).json.students.length, COUNT);
   });
 
-  it('TV에서 8명씩 8쪽으로 나눠 보여 주고, 마지막 쪽에 학생 추가 칸이 있어요', async () => {
+  it(`TV에서 ${PER_PAGE}명씩 ${Math.floor(COUNT / PER_PAGE) + 1}쪽으로 나눠 보여 주고, 마지막 쪽에 학생 추가 칸이 있어요`, async () => {
     await board.go(`http://localhost:${server.port}/`);
-    const pages = Math.floor(COUNT / 8) + 1;
-    assert.deepEqual(await boardPage(), { label: `1 / ${pages}`, students: 8, add: 0, fits: true, next: true });
+    const pages = Math.floor(COUNT / PER_PAGE) + 1;
+    assert.deepEqual(await boardPage(), { label: `1 / ${pages}`, students: PER_PAGE, add: 0, fits: true, next: true });
     for (let i = 1; i < pages; i++) await board.evaluate(`document.getElementById('next').click()`);
     await wait(300);
-    assert.deepEqual(await boardPage(), { label: `${pages} / ${pages}`, students: COUNT % 8, add: 1, fits: true, next: false });
+    assert.deepEqual(await boardPage(), { label: `${pages} / ${pages}`, students: COUNT % PER_PAGE, add: 1, fits: true, next: false });
   });
 
   it('반을 고르면 그 반 학생만 쪽을 나눠 보여 줘요', async () => {
     const inClass = rows.filter(([, , cls]) => cls.includes('3시 타임')).length;
     await board.evaluate(`{ const f = document.getElementById('class-filter'); f.value = [...f.options].find((o) => o.text === '3시 타임').value; f.dispatchEvent(new Event('change')); }`);
     const page = await boardPage();
-    assert.equal(page.label, `1 / ${Math.floor(inClass / 8) + 1}`);
-    assert.equal(page.students, Math.min(8, inClass));
+    assert.equal(page.label, `1 / ${Math.floor(inClass / PER_PAGE) + 1}`);
+    assert.equal(page.students, Math.min(PER_PAGE, inClass));
     await board.evaluate(`{ const f = document.getElementById('class-filter'); f.value = 'all'; f.dispatchEvent(new Event('change')); }`);
+  });
+
+  it('반 이름이 이름 위에 두 줄까지 보이고, 반 이름을 바꾸면 칸도 바뀌며, 12자 이름과 번호 없음 표시가 1920과 1366 폭에서 칸 안에 겹치지 않아요', async () => {
+    const before = (await api.teacher('/api/state')).json;
+    assert.equal(before.classes.length, 3);
+    const enrolled = before.students.filter((s) => !s.left);
+    const lastPage = Math.floor((enrolled.length - 1) / PER_PAGE);
+    // fakeRoster의 마지막 학생은 번호가 없고 두 반에 듭니다. 그 앞 둘은 세 반 학생과 12자 이름으로 바꿉니다. 셋 다 마지막 쪽에 있습니다.
+    const [longName, threeClasses, twoClasses] = enrolled.slice(-3);
+    const classText = (s, classes) => classes.filter((c) => s.classIds.includes(c.id)).map((c) => c.name).join(' · ');
+    const cellText = (id) => board.evaluate(`document.querySelector('.cell[data-id="${id}"] .classes')?.textContent`);
+    for (let i = 0; i < lastPage; i++) await board.evaluate(`document.getElementById('next').click()`);
+    await wait(300);
+    assert.equal(twoClasses.classIds.length, 2);
+    assert.equal(await cellText(twoClasses.id), classText(twoClasses, before.classes), '두 반은 반 목록 순서로 이어 보여요');
+
+    const longClasses = ['5시-6:30(월/수/금)', '5시-7:30(화/목)', '3시-4:30(월~금)'];
+    // 반 이름만 바꾼 폴링에서도 칸이 다시 그려지는지 보려고, 다른 변경과 섞지 않고 먼저 기다립니다.
+    for (const [i, c] of before.classes.entries()) await api.teacher('/api/classes/rename', { id: c.id, name: longClasses[i] });
+    await wait(2500);
+    const after = (await api.teacher('/api/state')).json;
+    assert.equal(await cellText(twoClasses.id), classText(twoClasses, after.classes), '반 이름을 바꾸면 칸의 글자도 바뀌어요');
+
+    await api.teacher('/api/assign', { id: threeClasses.id, classIds: before.classes.map((c) => c.id) });
+    const twelve = '가나다라마바사아자차카타';
+    await api.teacher('/api/rename', { id: longName.id, name: twelve });
+    // 상태 글자가 가장 긴 "등원 14:02"일 때도 번호 없음 표시와 겹치지 않아야 합니다.
+    await api.teacher('/api/toggle', { id: twoClasses.id });
+    await wait(2500);
+    assert.equal(await cellText(threeClasses.id), longClasses.join(' · '));
+
+    // 목적: 지금 쪽의 학생 칸마다 칸, 이름, 반 이름, 상태, 번호 없음 표시의 위치와 줄 높이를 읽습니다.
+    // 이유: 칸이 12개로 작아져도 글자가 칸 밖으로 나가거나 서로 겹치지 않아야 합니다.
+    // 방법: getBoundingClientRect와 계산된 글자 크기·줄 높이를 한 번에 모읍니다.
+    const layout = () => board.evaluate(`[...document.querySelectorAll('.cell[data-id]')].map((cell) => {
+      const rect = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }; };
+      const name = cell.querySelector('.name');
+      const classes = cell.querySelector('.classes');
+      return {
+        id: Number(cell.dataset.id),
+        text: name.textContent,
+        cell: rect(cell),
+        name: rect(name),
+        nameSize: parseFloat(getComputedStyle(name).fontSize),
+        nameLine: parseFloat(getComputedStyle(name).lineHeight),
+        classes: rect(classes),
+        classesLine: classes ? parseFloat(getComputedStyle(classes).lineHeight) : 0,
+        status: rect(cell.querySelector('.status')),
+        badge: rect(cell.querySelector('.badge')),
+      };
+    })`);
+    const inside = (r, c) => r.top >= c.top - 1 && r.bottom <= c.bottom + 1 && r.left >= c.left - 1 && r.right <= c.right + 1;
+    const overlap = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    for (const [width, height, fullSize] of [[1920, 1080, 96], [1366, 768, 68]]) {
+      await board.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await wait(400);
+      const at = `${width}×${height}`;
+      assert.equal(await board.evaluate(`document.documentElement.scrollHeight <= innerHeight`), true, `${at}: 세로 스크롤이 생겨요`);
+      const cells = await layout();
+      assert.equal(cells.length, enrolled.length - lastPage * PER_PAGE);
+      for (const c of cells) {
+        for (const part of ['name', 'classes', 'status', 'badge']) {
+          if (c[part]) assert.ok(inside(c[part], c.cell), `${at}: ${c.text} 칸의 ${part}가 칸 밖으로 나가요`);
+        }
+        assert.ok(c.name.height < c.nameLine * 1.5, `${at}: ${c.text}이 한 줄이 아니에요`);
+        if ([...c.text].length <= 4) assert.equal(Math.floor(c.nameSize), fullSize, `${at}: 4자 이하 이름은 줄이지 않아요`);
+        if (c.classes) {
+          assert.ok(c.classes.height <= c.classesLine * 2 + 1, `${at}: ${c.text} 칸의 반 이름이 두 줄을 넘어요`);
+          assert.ok(c.classes.bottom <= c.name.top + 1, `${at}: 반 이름이 이름 위에 있지 않아요`);
+        }
+        if (c.badge) {
+          assert.ok(c.badge.left > c.cell.left + c.cell.width / 2 && c.badge.top > c.cell.top + c.cell.height / 2, `${at}: 번호 없음 표시가 오른쪽 아래에 있지 않아요`);
+          assert.ok(!overlap(c.badge, c.status), `${at}: 번호 없음 표시가 상태 표시와 겹쳐요`);
+        }
+      }
+      const twelveCell = cells.find((c) => c.id === longName.id);
+      assert.equal(twelveCell.text, twelve);
+      assert.ok(twelveCell.nameSize < fullSize, `${at}: 12자 이름은 칸에 맞게 줄어요`);
+      assert.ok(cells.find((c) => c.id === twoClasses.id).badge, '번호 없는 학생에게 표시가 붙어요');
+    }
+
+    await board.send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+    for (const c of before.classes) await api.teacher('/api/classes/rename', { id: c.id, name: c.name });
+    await api.teacher('/api/assign', { id: threeClasses.id, classIds: threeClasses.classIds });
+    await api.teacher('/api/rename', { id: longName.id, name: longName.name });
+    await api.teacher('/api/records/edit', { date: after.today, id: twoClasses.id, visits: [] });
+    for (let i = 0; i < lastPage; i++) await board.evaluate(`document.getElementById('prev').click()`);
+    await wait(2500);
   });
 
   it('칸을 마우스로 누른 뒤 치우면 ✎·정보·✕가 숨고, 키보드로 옮겨 오면 보여요', async () => {

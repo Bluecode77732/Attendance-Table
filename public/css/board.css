@@ -132,15 +132,17 @@ body {
   min-height: 0;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  grid-template-rows: repeat(2, 1fr);
+  grid-template-rows: repeat(3, 1fr);
   gap: 0.35rem;
   padding: 0.35rem;
 }
 
+/* 칸 폭(cqi)을 기준으로 긴 이름을 줄이려고 칸을 크기 기준 상자로 둡니다 */
 .cell {
   position: relative;
   overflow: hidden;
   border-radius: 0.2rem;
+  container-type: inline-size;
   transition: background-color 0.25s ease;
 }
 .cell.in { background: var(--in); }
@@ -157,7 +159,7 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.6rem;
+  gap: 0.4rem;
   padding: 0 0.5em;
   border: 0;
   background: none;
@@ -168,13 +170,38 @@ body {
 .toggle:focus-visible { outline: 4px solid #fff; outline-offset: -8px; }
 
 .name {
-  font-size: clamp(2rem, min(5vw, 10vh), 12rem);
+  font-size: clamp(2rem, min(5vw, 9vh), 12rem);
   font-weight: 800;
   line-height: 1.15;
   text-align: center;
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
+/* 이름은 한 줄로 두고, 길면 글자 수(--chars, board.js가 넣음)로 칸 폭의 92%를 나눈 크기까지 줄입니다.
+   이름은 12자까지라(서버 NAME_MAX) 12자가 한 줄에 드는 크기가 가장 작은 크기입니다(2026-12-17 개발자 답).
+   칸 폭 단위(cqi)를 모르는 브라우저에서는 위 크기로 두고 줄을 바꿉니다 */
+@supports (width: 1cqi) {
+  .name {
+    font-size: min(clamp(2rem, min(5vw, 9vh), 12rem), calc(92cqi / var(--chars, 1)));
+    white-space: nowrap;
+  }
+}
+
+/* 이름 위의 반 이름. 반 하나가 한 덩어리라 줄은 반과 반 사이에서만 바뀌고, 두 줄을 넘으면 "…"로 자릅니다(2026-12-17 개발자 답) */
+.classes {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 1.1rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.classes .class { display: inline-block; max-width: 100%; }
 
 /* 색만으로 구분하지 않도록 상태를 글자로도 적습니다 */
 .status {
@@ -187,11 +214,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* 번호가 없으면 출석 기기로 출석할 수 없다 — 교사가 빠진 학생을 한눈에 봅니다 */
+/* 번호가 없으면 출석 기기로 출석할 수 없다 — 교사가 빠진 학생을 한눈에 봅니다.
+   이름 위의 반 이름과 겹치지 않게 오른쪽 아래에 둡니다(2026-12-17 개발자 답) */
 .badge {
   position: absolute;
-  top: 0.6rem;
-  left: 0.7rem;
+  right: 0.3rem;
+  bottom: 0.3rem;
   padding: 0.1em 0.6em;
   border-radius: 999px;
   background: rgba(0, 0, 0, 0.3);
@@ -254,7 +282,7 @@ body {
   color: #fff;
   caret-color: #fff;
   font: inherit;
-  font-size: clamp(2rem, min(5vw, 10vh), 12rem);
+  font-size: clamp(2rem, min(5vw, 9vh), 12rem);
   font-weight: 800;
   text-align: center;
 }
