@@ -8,6 +8,7 @@ import { writeXlsx, type XlsxColumn } from './xlsx.ts';
 import { getDb, persist, isPlainObject } from './store.ts';
 import { localDate, localTime, minutesOf } from './time.ts';
 import { mustFindStudent } from './roster.ts';
+import { dropPendingOf, markPending, noteChange } from './sync.ts';
 import type { AdvanceResult, MonthRecords, Records, Student, TodayStatus, Visit } from './types.ts';
 
 // 목적: 학생의 오늘 상태(미등원·등원·하원)와 마지막 방문 시각을 알려 줍니다.
@@ -22,7 +23,7 @@ export function todayStatus(student: Student, now: number): TodayStatus {
 
 // 목적: 학생의 오늘 기록을 한 단계 앞으로 보냅니다. 미등원이나 하원이면 새로 등원, 등원 중이면 하원입니다.
 // 이유: 출석 기기와 현황판 칸 누르기가 같은 규칙으로 기록해야 합니다. 앞으로만 가서 잘못 눌러도 시각이 지워지지 않습니다.
-// 방법: 출석 기기에서는 직전 입력 후 REPEAT_WINDOW_MIN(3분) 안이면 반복(already)으로 보고 아무것도 바꾸지 않습니다. 바뀌면 persist합니다.
+// 방법: 출석 기기에서는 직전 입력 후 REPEAT_WINDOW_MIN(3분) 안이면 반복(already)으로 보고 아무것도 바꾸지 않습니다. 바뀌면 바뀌기 전 방문으로 명부의 밀린 칸을 표시하고(markPending) persist한 뒤, 명부 쓸 때를 다시 잡습니다(noteChange).
 export function advanceVisit(student: Student, now: number, checkRepeat: boolean): AdvanceResult {
   const db = getDb();
   const date = localDate(now);
@@ -37,18 +38,20 @@ export function advanceVisit(student: Student, now: number, checkRepeat: boolean
       return { state: 'already', kind: last.out === null ? 'in' : 'out', time: lastTime };
     }
   }
+  if (last && last.out !== null && visits.length >= MAX_VISITS_PER_DAY) return { state: 'already', kind: 'out', time: last.out };
+  markPending(date, student.id, visits);
   let result: AdvanceResult;
   if (last && last.out === null) {
     last.out = time;
     result = { state: 'out', time };
   } else {
-    if (last && visits.length >= MAX_VISITS_PER_DAY) return { state: 'already', kind: 'out', time: last.out };
     visits.push({ in: time, out: null });
     result = { state: 'in', time };
   }
   day[student.id] = visits;
   db.records[date] = day;
   persist();
+  noteChange(now);
   return result;
 }
 
@@ -130,13 +133,16 @@ function cleanVisits(value: unknown): Visit[] {
 
 // 목적: 학생의 하루치 기록을 통째로 바꿉니다. 빈 목록이면 그날 기록을 지웁니다.
 // 이유: 교사는 오늘뿐 아니라 어느 날의 시각이든 고칠 수 있어야 합니다.
-// 방법: 날짜와 학생을 확인하고 cleanVisits를 거친 목록으로 바꿉니다. 빈 날짜는 records에서 뺍니다.
+// 방법: 날짜와 학생을 확인하고 cleanVisits를 거친 목록으로 바꿉니다. 빈 날짜는 records에서 뺍니다. 방문이 실제로 바뀌면 바뀌기 전 방문으로 명부의 밀린 칸을 표시하고(markPending), persist한 뒤 명부 쓸 때를 다시 잡습니다(noteChange).
 export function editRecords(date: unknown, studentId: unknown, value: unknown): void {
   const db = getDb();
   if (typeof date !== 'string' || !DATE_RE.test(date)) throw invalid('날짜가 올바르지 않습니다.');
   const student = mustFindStudent(studentId);
   const visits = cleanVisits(value);
   const day = db.records[date];
+  const before = day?.[student.id] ?? [];
+  const changed = before.length !== visits.length || before.some((v, i) => v.in !== visits[i].in || v.out !== visits[i].out);
+  if (changed) markPending(date, student.id, before);
   if (visits.length > 0) {
     db.records[date] = { ...day, [student.id]: visits };
   } else if (day) {
@@ -144,13 +150,15 @@ export function editRecords(date: unknown, studentId: unknown, value: unknown): 
     if (Object.keys(day).length === 0) delete db.records[date];
   }
   persist();
+  if (changed) noteChange(Date.now());
 }
 
 // 목적: 학생의 기록을 모든 날짜에서 지웁니다.
 // 이유: 학생 삭제는 잘못 등록한 학생을 지우는 용도라 기록도 함께 지웁니다(DEC-11). 학원을 그만둔 학생은 퇴원으로 처리합니다.
-// 방법: 날짜마다 그 학생 항목을 빼고, 빈 날짜는 records에서 뺍니다. persist는 부른 쪽에서 합니다.
+// 방법: 날짜마다 그 학생 항목을 빼고, 빈 날짜는 records에서 뺍니다. 명부의 밀린 칸도 뺍니다(dropPendingOf). persist는 부른 쪽에서 합니다.
 export function removeRecordsOf(studentId: number): void {
   const db = getDb();
+  dropPendingOf(studentId);
   for (const [date, day] of Object.entries(db.records)) {
     delete day[studentId];
     if (Object.keys(day).length === 0) delete db.records[date];

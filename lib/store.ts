@@ -7,7 +7,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_FILE, BACKUP_DIR, DATA_VERSION, BACKUP_KEEP, DATE_RE, TIME_RE, PHONE_RE, HASH_RE, BACKUP_NAME_RE } from './config.ts';
 import { localDate, localTime } from './time.ts';
-import type { Db, V1Db, V2Db } from './types.ts';
+import type { Db, V1Db, V2Db, V3Db } from './types.ts';
 
 let db: Db = defaultDb();
 let rev = Date.now(); // 변경 때마다 +1. 재시작해도 줄어들지 않게 시각에서 시작합니다.
@@ -18,7 +18,7 @@ let fileMark: string | null = null; // 출석부가 마지막으로 읽거나 �
 
 // 목적: 저장된 데이터를 읽어 옵니다. 없으면 빈 명단, 예전 형식이면 새 형식으로 바꾸고, 깨졌으면 파일을 보존한 채 빈 명단으로 시작합니다.
 // 이유: 첫 실행이나 파일 손상에도 서버는 떠야 하고, 손상된 기록을 조용히 덮어써서 잃으면 안 됩니다(DEC-06, DEC-11).
-// 방법: JSON 파싱 후 지금 형식(버전 3) → 버전 2(맞으면 upgradeV2) → 버전 1(맞으면 upgradeV1) 순서로 봅니다. 모두 아니면 data.json.broken-<시각>으로 옮기고 경고합니다.
+// 방법: JSON 파싱 후 지금 형식(버전 4) → 명부 칸만 틀린 버전 4(그 칸만 null로) → 버전 3(upgradeV3) → 버전 2(upgradeV2 뒤 upgradeV3) → 버전 1(upgradeV1) 순서로 봅니다. 모두 아니면 data.json.broken-<시각>으로 옮기고 경고합니다. 명부 칸은 원본이 아닌 바깥 파일의 연결 정보라, 그것 때문에 명단을 broken으로 옮기지 않습니다(2026-12-17 개발자 승인).
 function loadDb(): { data: Db; upgraded: boolean } {
   let raw: string;
   try {
@@ -31,7 +31,15 @@ function loadDb(): { data: Db; upgraded: boolean } {
   try {
     const data: unknown = JSON.parse(raw);
     if (isValidDb(data)) return { data, upgraded: false };
-    if (isValidV2(data)) return { data: upgradeV2(data), upgraded: true };
+    if (isPlainObject(data) && data.version === DATA_VERSION) {
+      const reset = { ...data, register: null };
+      if (isValidDb(reset)) {
+        console.warn('명부 연결 정보가 올바르지 않아 비웠습니다. 명단과 기록은 그대로입니다. 현황판에서 명부를 다시 첨부해 주세요.');
+        return { data: reset, upgraded: true };
+      }
+    }
+    if (isValidV3(data)) return { data: upgradeV3(data), upgraded: true };
+    if (isValidV2(data)) return { data: upgradeV3(upgradeV2(data)), upgraded: true };
     if (isValidV1(data)) return { data: upgradeV1(data), upgraded: true };
     throw new Error('형식이 올바르지 않습니다');
   } catch (e) {
@@ -48,9 +56,9 @@ function loadDb(): { data: Db; upgraded: boolean } {
 
 // 목적: 처음 실행할 때 쓸 빈 데이터를 만듭니다.
 // 이유: 첫 명단은 스프레드시트에서 붙여넣으니(DEC-12), 지워야 할 예시 학생을 미리 넣어 두지 않습니다.
-// 방법: 새 형식의 빈 목록과 1부터 시작하는 다음 id들. 학원 이름은 빈칸입니다.
+// 방법: 새 형식의 빈 목록과 1부터 시작하는 다음 id들. 학원 이름은 빈칸이고 명부는 첨부 전(null)입니다.
 function defaultDb(): Db {
-  return { version: DATA_VERSION, academyName: '', classes: [], nextClassId: 1, students: [], nextId: 1, devices: [], nextDeviceId: 1, records: {} };
+  return { version: DATA_VERSION, academyName: '', classes: [], nextClassId: 1, students: [], nextId: 1, devices: [], nextDeviceId: 1, records: {}, register: null };
 }
 
 // 목적: 예전(QR 출석) 형식의 데이터인지 확인합니다.
@@ -88,12 +96,12 @@ function isValidV2(data: unknown): data is V2Db {
   return isPlainObject(data) && data.version === 2 && hasValidBody(data);
 }
 
-// 목적: 버전 2의 데이터를 지금 형식으로 바꿉니다.
-// 이유: 명단·기기·기록은 그대로 두고 학원 이름 칸만 더하면 됩니다.
+// 목적: 버전 2의 데이터를 버전 3으로 바꿉니다.
+// 이유: 명단·기기·기록은 그대로 두고 학원 이름 칸만 더하면 됩니다. 버전 4로는 upgradeV3이 이어서 올립니다.
 // 방법: 필드를 하나씩 옮기고 학원 이름은 빈칸으로 둡니다. 저장은 부른 쪽에서 한 번 합니다.
-function upgradeV2(old: V2Db): Db {
+function upgradeV2(old: V2Db): V3Db {
   return {
-    version: DATA_VERSION,
+    version: 3,
     academyName: '',
     classes: old.classes,
     nextClassId: old.nextClassId,
@@ -105,16 +113,70 @@ function upgradeV2(old: V2Db): Db {
   };
 }
 
-// 목적: 읽어 온 데이터가 지금 형식(버전 3)에 맞는지 확인합니다.
-// 이유: 손으로 고친 파일이 들어와도 서버가 요청 도중에 죽지 않아야 합니다.
-// 방법: 버전 번호와 학원 이름이 문자열인지 본 뒤, 나머지는 hasValidBody에 맡깁니다.
-function isValidDb(data: unknown): data is Db {
-  return isPlainObject(data) && data.version === DATA_VERSION && typeof data.academyName === 'string' && hasValidBody(data);
+// 목적: 명부 칸이 없던 버전 3의 데이터인지 확인합니다.
+// 이유: 학원 명부 연동으로 버전을 4로 올렸습니다(ACADEMY-REGISTER §9 결정 가). 버전 3 파일과 그 백업도 그대로 열려야 합니다.
+// 방법: 버전 번호가 3이고 학원 이름이 문자열이며, 나머지는 hasValidBody로 검사합니다.
+function isValidV3(data: unknown): data is V3Db {
+  return isPlainObject(data) && data.version === 3 && typeof data.academyName === 'string' && hasValidBody(data);
 }
 
-// 목적: 버전 2와 3이 함께 쓰는 부분(반, 학생, 기기, 기록)을 검사합니다.
-// 이유: 두 버전은 학원 이름 칸만 다르니 같은 검사를 두 번 적지 않습니다.
-// 방법: 목록마다 id가 겹치지 않고 다음 id보다 작은지, 각 필드의 타입과 날짜·시각 형식이 맞는지 검사합니다.
+// 목적: 버전 3의 데이터를 지금 형식(버전 4)으로 바꿉니다.
+// 이유: 명단·기기·기록·학원 이름은 그대로 두고, 명부는 첨부 전(null)으로 둡니다.
+// 방법: 필드를 하나씩 옮기고 register: null을 더합니다. 저장은 부른 쪽에서 한 번 합니다.
+function upgradeV3(old: V3Db): Db {
+  return {
+    version: DATA_VERSION,
+    academyName: old.academyName,
+    classes: old.classes,
+    nextClassId: old.nextClassId,
+    students: old.students,
+    nextId: old.nextId,
+    devices: old.devices,
+    nextDeviceId: old.nextDeviceId,
+    records: old.records,
+    register: null,
+  };
+}
+
+// 목적: 읽어 온 데이터가 지금 형식(버전 4)에 맞는지 확인합니다.
+// 이유: 손으로 고친 파일이 들어와도 서버가 요청 도중에 죽지 않아야 합니다.
+// 방법: 버전 번호와 학원 이름이 문자열인지 보고, 반·학생·기기·기록은 hasValidBody에, 명부 칸은 isValidRegister에 맡깁니다.
+function isValidDb(data: unknown): data is Db {
+  return isPlainObject(data) && data.version === DATA_VERSION && typeof data.academyName === 'string' && hasValidBody(data)
+    && isValidRegister(data.register);
+}
+
+// 목적: 명부 칸(register)이 맞는 모양인지 확인합니다.
+// 이유: 명부 연동 코드가 읽는 값이라, 틀린 값으로 요청 도중에 죽지 않아야 합니다.
+// 방법: null이거나, path가 절대 경로이고 since가 날짜이며, pending의 날짜마다 학생 항목이 null(모름)이거나 기록과 같은 규칙의 방문 목록이어야 합니다. 학생 id가 실제 학생인지는 records처럼 보지 않습니다.
+function isValidRegister(value: unknown): boolean {
+  if (value === null) return true;
+  if (!isPlainObject(value) || typeof value.path !== 'string' || !path.isAbsolute(value.path)) return false;
+  if (typeof value.since !== 'string' || !DATE_RE.test(value.since) || !isPlainObject(value.pending)) return false;
+  for (const [date, day] of Object.entries(value.pending)) {
+    if (!DATE_RE.test(date) || !isPlainObject(day)) return false;
+    for (const visits of Object.values(day)) {
+      if (visits !== null && !isValidVisits(visits)) return false;
+    }
+  }
+  return true;
+}
+
+// 목적: 하루치 방문 목록의 모양을 검사합니다.
+// 이유: 기록(records)과 명부의 기준값(register.pending)이 같은 규칙을 씁니다.
+// 방법: 배열이고, 방문마다 등원이 HH:MM이며 하원은 null이거나 HH:MM이어야 합니다.
+function isValidVisits(visits: unknown): boolean {
+  if (!Array.isArray(visits)) return false;
+  for (const v of visits as unknown[]) {
+    if (!isPlainObject(v) || typeof v.in !== 'string' || !TIME_RE.test(v.in)) return false;
+    if (v.out !== null && (typeof v.out !== 'string' || !TIME_RE.test(v.out))) return false;
+  }
+  return true;
+}
+
+// 목적: 버전 2, 3, 4가 함께 쓰는 부분(반, 학생, 기기, 기록)을 검사합니다.
+// 이유: 세 버전은 학원 이름과 명부 칸만 다르니 같은 검사를 여러 번 적지 않습니다.
+// 방법: 목록마다 id가 겹치지 않고 다음 id보다 작은지, 각 필드의 타입과 날짜 형식이 맞는지, 기록의 방문은 isValidVisits로 검사합니다.
 function hasValidBody(data: Record<string, unknown>): boolean {
   if (!Array.isArray(data.classes) || !Array.isArray(data.students) || !Array.isArray(data.devices)) return false;
   if (!hasUniqueIds(data.classes, data.nextClassId, (c) => typeof c.name === 'string')) return false;
@@ -130,11 +192,7 @@ function hasValidBody(data: Record<string, unknown>): boolean {
   for (const [date, day] of Object.entries(data.records)) {
     if (!DATE_RE.test(date) || !isPlainObject(day)) return false;
     for (const visits of Object.values(day)) {
-      if (!Array.isArray(visits)) return false;
-      for (const v of visits as unknown[]) {
-        if (!isPlainObject(v) || typeof v.in !== 'string' || !TIME_RE.test(v.in)) return false;
-        if (v.out !== null && (typeof v.out !== 'string' || !TIME_RE.test(v.out))) return false;
-      }
+      if (!isValidVisits(visits)) return false;
     }
   }
   return true;

@@ -95,7 +95,8 @@ describe('저장', () => {
     await settle();
 
     const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-    assert.equal(saved.version, 3);
+    assert.equal(saved.version, 4);
+    assert.equal(saved.register, null);
     assert.equal(saved.academyName, '');
     assert.equal(saved.students[0].phone, null);
     assert.ok(!('present' in saved.students[0]));
@@ -103,7 +104,7 @@ describe('저장', () => {
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'backup', backup), 'utf8')).version, undefined);
   }));
 
-  it('버전 2 파일은 학원 이름 빈칸을 더해 버전 3으로 바꾸고, 명단·반·기록은 그대로이며 원본은 백업에 남겨요', () => withSandbox(async (dir, start) => {
+  it('버전 2 파일은 학원 이름 빈칸과 명부 칸(null)을 더해 버전 4로 바꾸고, 명단·반·기록은 그대로이며 원본은 백업에 남겨요', () => withSandbox(async (dir, start) => {
     const dataFile = path.join(dir, 'data.json');
     fs.writeFileSync(dataFile, JSON.stringify({
       version: 2,
@@ -128,7 +129,8 @@ describe('저장', () => {
     await settle();
 
     const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-    assert.equal(saved.version, 3);
+    assert.equal(saved.version, 4);
+    assert.equal(saved.register, null);
     assert.equal(saved.academyName, '한빛학원');
     const backup = fs.readdirSync(path.join(dir, 'backup')).find((n) => BACKUP_RE.test(n));
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'backup', backup), 'utf8')).version, 2);
@@ -137,6 +139,67 @@ describe('저장', () => {
     server = await start({ dataFile });
     api = clients(server.port);
     assert.equal((await api.teacher('/api/state')).json.academyName, '한빛학원', '다시 켜도 학원 이름이 남아요');
+  }));
+
+  it('버전 3 파일은 명부 칸(null)을 더해 버전 4로 바꾸고, 명단·기기·기록은 그대로이며 원본은 백업에 남겨요', () => withSandbox(async (dir, start) => {
+    const dataFile = path.join(dir, 'data.json');
+    const v3 = {
+      version: 3,
+      academyName: '한빛학원',
+      classes: [{ id: 1, name: '3시 타임' }],
+      nextClassId: 2,
+      students: [{ id: 4, name: '가나다', phone: '01011112222', classIds: [1], leftOn: null }],
+      nextId: 5,
+      devices: [{ id: 1, label: '출석 기기 1', tokenHash: 'a'.repeat(64), pairedOn: '2026-12-01' }],
+      nextDeviceId: 2,
+      records: { '2026-12-01': { 4: [{ in: '15:00', out: '17:00' }, { in: '18:00', out: null }] } },
+    };
+    fs.writeFileSync(dataFile, JSON.stringify(v3));
+    const server = await start({ dataFile });
+    assert.match(server.log(), /새 형식으로 바꿨어요/);
+    const api = clients(server.port);
+    assert.deepEqual((await api.teacher('/api/records?month=2026-12')).json.days, v3.records);
+    await settle();
+    const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+    assert.deepEqual(saved, { ...v3, version: 4, register: null });
+    const kept = fs.readdirSync(path.join(dir, 'backup')).filter((n) => /^data-before-upgrade-\d+\.json$/.test(n));
+    assert.equal(kept.length, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'backup', kept[0]), 'utf8')), v3);
+  }));
+
+  it('버전 4의 명부 칸은 다시 켜도 그대로이고, 명부 칸만 틀리면 그 칸만 비우고 명단과 기록은 살려요', () => withSandbox(async (dir, start) => {
+    const dataFile = path.join(dir, 'data.json');
+    const body = {
+      version: 4,
+      academyName: '',
+      classes: [],
+      nextClassId: 1,
+      students: [{ id: 1, name: '가나다', phone: null, classIds: [], leftOn: null }],
+      nextId: 2,
+      devices: [],
+      nextDeviceId: 1,
+      records: { '2026-12-01': { 1: [{ in: '15:00', out: null }] } },
+    };
+    const register = { path: path.join(dir, '학원 명부.xlsx'), since: '2026-12-01', pending: { '2026-12-01': { 1: [], 2: null } } };
+    fs.writeFileSync(dataFile, JSON.stringify({ ...body, register }));
+    let server = await start({ dataFile });
+    await clients(server.port).teacher('/api/academy/rename', { name: '한빛학원' });
+    await settle();
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataFile, 'utf8')).register, register, '맞는 명부 칸은 그대로 저장돼요');
+    await server.stop();
+
+    for (const bad of [{ ...register, since: '12월 1일' }, { ...register, path: '학원 명부.xlsx' }, { ...register, pending: { '2026-12-01': { 1: [{ in: '3시' }] } } }, 'C:/명부.xlsx']) {
+      fs.writeFileSync(dataFile, JSON.stringify({ ...body, register: bad }));
+      server = await start({ dataFile });
+      assert.match(server.log(), /명부 연결 정보가 올바르지 않아/);
+      const state = (await clients(server.port).teacher('/api/state')).json;
+      assert.deepEqual(state.students.map((s) => s.name), ['가나다'], '명단은 그대로');
+      await settle();
+      await server.stop();
+      assert.ok(!fs.readdirSync(dir).some((n) => n.startsWith('data.json.broken-')), 'broken으로 옮기지 않아요');
+      const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+      assert.deepEqual([saved.register, saved.records], [null, body.records]);
+    }
   }));
 
   it('버전 3인데 학원 이름이 문자열이 아니면 broken으로 옮겨요', () => withSandbox(async (dir, start) => {

@@ -1,11 +1,11 @@
 // 목적: 원장의 학원 명부(엑셀) 규칙입니다. 양식 찾기, 새 날짜 블록 만들기, 학생 짝짓기와 이름 잇기 후보, 학년 순서 자리, 시각 칸 읽기와 쓰기, 칸별 비교를 맡습니다.
-// 사용처: 연동 실행(lib/sync.ts, 5단계)이 부를 자리입니다. 지금은 tests/register.test.js만 부릅니다.
+// 사용처: 연동 실행(lib/sync.ts)이 부릅니다. tests/register.test.js와 tests/sync.test.js가 시험합니다.
 // 근거: 명부 연동 4단계(ACADEMY-REGISTER §9). 엑셀을 다루는 일은 lib/workbook.ts에 두고, 여기에는 명부 양식과 결정 4~13의 규칙만 둡니다. 파일 읽기와 쓰기(fs)와 지금 시각은 부르는 쪽이 줍니다.
 
 import {
   EXCEL_EPOCH_OFFSET_DAYS, EXCEL_TWO_DIGIT_YEAR_CUTOFF, MAX_VISITS_PER_DAY, REGISTER_AFTERNOON_LAST_HOUR,
-  REGISTER_ARRIVAL_TITLES, REGISTER_GRADE_TITLES, REGISTER_NAME_TITLES, REGISTER_SCHOOL_TITLES, REGISTER_TIME_TITLE,
-  REGISTER_TIME_WORD, REGISTER_YEAR_MAX, REGISTER_YEAR_MIN,
+  REGISTER_ARRIVAL_TITLES, REGISTER_GRADE_SHARE, REGISTER_GRADE_TITLES, REGISTER_LABEL_RE, REGISTER_NAME_TITLES,
+  REGISTER_SCHOOL_TITLES, REGISTER_TIME_TITLE, REGISTER_TIME_WORD, REGISTER_YEAR_MAX, REGISTER_YEAR_MIN,
 } from './config.ts';
 import { invalid } from './errors.ts';
 import { localDate, localTime, minutesOf } from './time.ts';
@@ -97,6 +97,9 @@ interface StudentLike {
 
 const SIDE_SUFFIX_RE = /\s*\((초|중)\)$/;
 const GRADE_SUFFIX_RE = /\((초|중|고)([1-6])\)$/;
+const TEXT_DATE_RE = /^(\d{4})(\s*[./-]\s*)(\d{1,2})(\s*[./-]\s*)(\d{1,2})(?!\d)/; // 2026/12/14 월요일
+const WEEKDAY_RE = /[일월화수목금토](?=요일|\)|\s|$)/;
+const WEEKDAYS = '일월화수목금토';
 const DAY_MS = 86_400_000;
 
 // 목적: 칸 값을 제목으로 비교할 글자로 바꿉니다.
@@ -134,13 +137,39 @@ function serialParts(serial: number): { y: number; m: number; d: number } {
 }
 
 // 목적: 칸 값이 날짜 제목이면 그 날짜(YYYY-MM-DD)를 돌려줍니다.
-// 이유: 블록은 33줄 간격이 아니라 날짜 제목 줄로 찾습니다(결정 12).
-// 방법: 정수 날짜 값이고 해가 REGISTER_YEAR_MIN~MAX 안이면 날짜, 아니면 null입니다.
+// 이유: 블록은 33줄 간격이 아니라 날짜 제목 줄로 찾습니다(결정 12). 실제 명부의 날짜 제목은 날짜 값이 아니라 '2026/12/14 월요일' 같은 글자였습니다(2026-12-17).
+// 방법: 정수 날짜 값이면 엑셀 날짜로, 글자면 맨 앞의 YYYY/MM/DD(구분은 / . -)로 읽습니다. 없는 날짜(2월 30일)이거나 해가 REGISTER_YEAR_MIN~MAX 밖이면 null입니다.
 function titleDate(value: CellValue): string | null {
-  if (value.kind !== 'number' || !Number.isInteger(value.value)) return null;
-  const { y, m, d } = serialParts(value.value);
+  let y: number;
+  let m: number;
+  let d: number;
+  if (value.kind === 'number' && Number.isInteger(value.value)) {
+    ({ y, m, d } = serialParts(value.value));
+  } else if (value.kind === 'text') {
+    const found = TEXT_DATE_RE.exec(value.text.trim());
+    if (!found) return null;
+    [y, m, d] = [Number(found[1]), Number(found[3]), Number(found[5])];
+    const real = new Date(Date.UTC(y, m - 1, d));
+    if (real.getUTCMonth() !== m - 1 || real.getUTCDate() !== d) return null;
+  } else {
+    return null;
+  }
   if (y < REGISTER_YEAR_MIN || y > REGISTER_YEAR_MAX) return null;
   return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+// 목적: 새 블록의 날짜 제목에 쓸 값을 본뜬 블록의 날짜 제목과 같은 모양으로 만듭니다.
+// 이유: 날짜 값 명부에는 날짜 값을, 글자 날짜 명부('2026/12/14 월요일')에는 같은 모양의 글자를 써야 원장의 블록과 똑같이 보입니다.
+// 방법: 본뜬 값이 글자가 아니면 excelSerial입니다. 글자면 맨 앞의 날짜를 같은 구분 문자와 자릿수로 바꾸고, 뒤에서 처음 나오는 요일 글자(월, 월요일, (월))를 그날 요일로 바꿉니다.
+function dateTitleValue(template: CellValue, date: string): string | number {
+  if (template.kind !== 'text') return excelSerial(date);
+  const text = template.text.trim();
+  const found = TEXT_DATE_RE.exec(text);
+  if (!found) return excelSerial(date);
+  const [y, m, d] = date.split('-');
+  const like = (value: string, shape: string) => (shape.length === 2 ? value : String(Number(value)));
+  const day = WEEKDAYS[new Date(Date.UTC(Number(y), Number(m) - 1, Number(d))).getUTCDay()];
+  return `${y}${found[2]}${like(m, found[3])}${found[4]}${like(d, found[5])}${text.slice(found[0].length).replace(WEEKDAY_RE, day)}`;
 }
 
 // 목적: 학년 표시(G3, M1, H2, 초3, 중1, 고2)를 학년 순서 번호로 바꿉니다.
@@ -165,9 +194,61 @@ function nameKey(name: string): { key: string; kind: SideKind | null } {
   return m ? { key: trimmed.slice(0, m.index), kind: m[1] as SideKind } : { key: trimmed, kind: null };
 }
 
+// 목적: 블록 하나의 칸 제목 줄과 학생 줄에서 부별 열(학년, 이름, 학교, 시각, 부의 범위)을 찾습니다.
+// 이유: 실제 명부에는 학년 칸 제목이 없거나('중등부'), 중고등부 이름 칸에 제목이 없고, 제목 없는 열에도 값이 있었습니다(2026-12-17). 제목만으로 찾던 4단계 규칙은 이 명부를 알아보지 못했습니다(결정 13을 "제목이나 값으로 찾는다"로 넓힘).
+// 방법: 학년 칸은 제목이 REGISTER_GRADE_TITLES이거나, 제목이 없고 학생 줄 값의 REGISTER_GRADE_SHARE 이상이 학년 꼴(G1, M2)인 열입니다. 부는 학년 칸마다 하나이고(둘까지), 첫 부는 1열부터, 그다음 부는 자기 학년 칸부터 다음 부의 학년 칸 앞까지입니다. 그 범위 안의 이름, 시각, 학교 제목으로 칸을 정하고, 이름 제목이 없으면 학년 칸 바로 오른쪽의 제목 없는 열을 이름 칸으로 봅니다. 부의 첫 열과 끝 열은 범위 안에서 제목이나 값이 있는 열입니다. 정할 수 없으면 이유 글자를 돌려줍니다.
+function findSides(block: Block, byRow: Map<number, CellInfo[]>): Side[] | string {
+  const header = new Map<number, string>();
+  for (const cell of byRow.get(block.headerRow) ?? []) {
+    const text = titleText(cell.value);
+    if (text) header.set(cell.col, text);
+  }
+  const used = new Set<number>(header.keys());
+  const values = new Map<number, CellValue[]>();
+  for (let row = block.headerRow + 1; row <= block.lastRow; row++) {
+    for (const cell of byRow.get(row) ?? []) {
+      if (cell.value.kind === 'empty') continue;
+      used.add(cell.col);
+      values.set(cell.col, [...(values.get(cell.col) ?? []), cell.value]);
+    }
+  }
+  const kindOf = (col: number) => titleKind(header.get(col) ?? null);
+  const gradeLike = (col: number) => {
+    const list = values.get(col) ?? [];
+    const hits = list.filter((v) => v.kind === 'text' && gradeRank(v.text) !== null).length;
+    return hits > 0 && hits >= REGISTER_GRADE_SHARE * list.length;
+  };
+  const gradeCols = [...used].filter((col) => kindOf(col) === 'grade' || (!header.has(col) && gradeLike(col))).sort((a, b) => a - b);
+  if (gradeCols.length === 0) return `${block.headerRow}행 블록에서 학년 칸을 찾을 수 없습니다.`;
+  if (gradeCols.length > 2) return `${block.headerRow}행 블록에 학년 칸이 셋 이상 있습니다.`;
+  const sides: Side[] = [];
+  for (const [i, gradeCol] of gradeCols.entries()) {
+    const from = i === 0 ? 1 : gradeCol;
+    const to = i + 1 < gradeCols.length ? gradeCols[i + 1] - 1 : Infinity;
+    const cols = [...used].filter((col) => col >= from && col <= to);
+    const of = (kind: string) => cols.filter((col) => kindOf(col) === kind);
+    const [names, schools, times] = [of('name'), of('school'), of('time')];
+    const here = `${block.headerRow}행 ${cellRef(gradeCol, block.headerRow)} 학년 칸의 부`;
+    if (names.length > 1 || times.length !== 1 || schools.length > 1) return `${here}에서 이름, 시각, 학교 칸을 하나로 정할 수 없습니다.`;
+    const nameCol = names[0] ?? gradeCol + 1;
+    if (names.length === 0 && header.has(nameCol)) return `${here}에서 이름 칸을 찾을 수 없습니다.`;
+    const span = [...cols, gradeCol, nameCol];
+    sides.push({
+      kind: '초',
+      nameCol,
+      gradeCol,
+      schoolCol: schools[0] ?? null,
+      timeCol: times[0],
+      firstCol: Math.min(...span),
+      lastCol: Math.max(...span),
+    });
+  }
+  return sides;
+}
+
 // 목적: 시트 하나에서 날짜 블록과 부별 열을 찾습니다.
-// 이유: 양식이 바뀌어도 날짜 제목 줄, 칸 제목 줄, 부, 고정 제목을 위치와 상관없이 찾아야 합니다(결정 12, 13).
-// 방법: 이름, 학년, 시각 제목이 모두 든 줄을 칸 제목 줄로 보고, 바로 윗줄의 첫 날짜 값을 날짜 제목으로 봅니다. 칸 제목 줄의 제목 칸은 가장 가까운 이름 칸의 부에 붙입니다. 부마다 학년과 시각 칸이 하나씩 있어야 하고, 부는 둘까지입니다. 초등 학년(G, 초)과 중고등 학년(M, H, 중, 고)의 수를 견줘 초등 학년이 더 많은 쪽을 초등부로 봅니다(같으면 왼쪽, 부가 하나면 중고등 학년이 더 많을 때만 중고등부). 블록은 다음 블록 제목 줄 위까지입니다. 칸 제목 줄이 없으면 빈 목록, 양식이 틀리면 이유 글자를 돌려줍니다.
+// 이유: 양식이 바뀌어도 날짜 제목 줄, 칸 제목 줄, 부, 고정 제목을 위치와 상관없이 찾아야 합니다(결정 12, 13, 2026-12-17 "실제 명부").
+// 방법: 시각 제목과 함께 이름, 학년, 학교 제목 중 하나가 든 줄을 칸 제목 줄로 보고, 바로 윗줄의 첫 날짜(날짜 값이나 날짜 글자)를 날짜 제목으로 봅니다. 블록은 다음 블록 제목 줄 위까지이고, 부별 열은 findSides가 찾습니다. 초등 학년(G, 초)과 중고등 학년(M, H, 중, 고)의 수를 견줘 초등 학년이 더 많은 쪽을 초등부로 봅니다(같으면 왼쪽, 부가 하나면 중고등 학년이 더 많을 때만 중고등부). 칸 제목 줄이 없으면 빈 목록, 양식이 틀리면 이유 글자를 돌려줍니다.
 function scanSheet(book: Workbook, sheet: Sheet): Block[] | string {
   const byRow = new Map<number, CellInfo[]>();
   for (const cell of listCells(book, sheet)) {
@@ -177,7 +258,7 @@ function scanSheet(book: Workbook, sheet: Sheet): Block[] | string {
   }
   const headerRows = [...byRow.keys()].filter((row) => {
     const kinds = new Set(byRow.get(row)?.map((c) => titleKind(titleText(c.value))));
-    return kinds.has('name') && kinds.has('grade') && kinds.has('time');
+    return kinds.has('time') && (kinds.has('name') || kinds.has('grade') || kinds.has('school'));
   }).sort((a, b) => a - b);
   const lastSheetRow = sheet.rows.at(-1)?.r ?? 0;
   const blocks: Block[] = [];
@@ -185,39 +266,16 @@ function scanSheet(book: Workbook, sheet: Sheet): Block[] | string {
     const titleRow = headerRow - 1;
     const dateCell = (byRow.get(titleRow) ?? []).find((c) => titleDate(c.value) !== null);
     if (!dateCell) return `${headerRow}행 칸 제목 위에 날짜 제목이 없습니다.`;
-    const titled = (byRow.get(headerRow) ?? []).filter((c) => titleText(c.value));
-    const names = titled.filter((c) => titleKind(titleText(c.value)) === 'name');
-    if (names.length > 2) return `${headerRow}행에 이름 칸이 셋 이상 있습니다.`;
-    const groups = names.map((n) => ({ name: n, cells: [] as CellInfo[] }));
-    for (const cell of titled) {
-      const nearest = groups.reduce((best, g) => (Math.abs(g.name.col - cell.col) < Math.abs(best.name.col - cell.col) ? g : best));
-      nearest.cells.push(cell);
-    }
-    const sides: Side[] = [];
-    for (const { name, cells } of groups) {
-      const of = (kind: string) => cells.filter((c) => titleKind(titleText(c.value)) === kind).map((c) => c.col);
-      const [grades, schools, times] = [of('grade'), of('school'), of('time')];
-      if (grades.length !== 1 || times.length !== 1 || schools.length > 1) {
-        return `${headerRow}행 ${cellRef(name.col, headerRow)} 이름 칸의 학년, 시각, 학교 칸을 하나로 정할 수 없습니다.`;
-      }
-      const cols = cells.map((c) => c.col);
-      sides.push({
-        kind: '초',
-        nameCol: name.col,
-        gradeCol: grades[0],
-        schoolCol: schools[0] ?? null,
-        timeCol: times[0],
-        firstCol: Math.min(...cols),
-        lastCol: Math.max(...cols),
-      });
-    }
-    blocks.push({ date: titleDate(dateCell.value) as string, titleRow, dateCol: dateCell.col, headerRow, lastRow: 0, sides });
+    blocks.push({ date: titleDate(dateCell.value) as string, titleRow, dateCol: dateCell.col, headerRow, lastRow: 0, sides: [] });
   }
   blocks.forEach((block, i) => {
     block.lastRow = i + 1 < blocks.length ? blocks[i + 1].titleRow - 1 : Math.max(lastSheetRow, block.headerRow);
   });
   for (const block of blocks) {
     if (block.lastRow < block.headerRow) return `${block.titleRow}행 블록이 다음 블록과 겹칩니다.`;
+    const sides = findSides(block, byRow);
+    if (typeof sides === 'string') return sides;
+    block.sides = sides;
     const scores = block.sides.map((side) => {
       let score = 0;
       for (let row = block.headerRow + 1; row <= block.lastRow; row++) {
@@ -272,16 +330,29 @@ export function blockOf(layout: RegisterLayout, date: string): Block | undefined
 
 // 목적: 블록 한 부의 학생 줄을 읽습니다.
 // 이유: 짝짓기, 새 학생 찾기, 학년 순서 자리가 모두 이 목록을 씁니다.
-// 방법: 칸 제목 줄 아래부터 블록 끝까지 이름 칸이 글자인 줄을 위에서부터 모읍니다. 이름과 학년은 앞뒤 공백을 지웁니다.
+// 방법: 칸 제목 줄 아래부터 블록 끝까지 이름 칸이 글자인 줄을 위에서부터 모읍니다. 이름과 학년은 앞뒤 공백을 지웁니다. 학년이 비어 있고 이름 칸이 REGISTER_LABEL_RE 꼴(화/목반)인 줄은 분반 표시라 뺍니다(실제 명부, 2026-12-17).
 export function sideRows(book: Workbook, sheet: Sheet, block: Block, side: Side): RegisterRow[] {
   const rows: RegisterRow[] = [];
   for (let row = block.headerRow + 1; row <= block.lastRow; row++) {
     const name = readCell(book, sheet, cellRef(side.nameCol, row)).value;
     if (name.kind !== 'text' || !name.text.trim()) continue;
-    const grade = readCell(book, sheet, cellRef(side.gradeCol, row)).value;
-    rows.push({ side: side.kind, row, name: name.text.trim(), grade: grade.kind === 'text' ? grade.text.trim() : '' });
+    const value = readCell(book, sheet, cellRef(side.gradeCol, row)).value;
+    const grade = value.kind === 'text' ? value.text.trim() : '';
+    if (!grade && REGISTER_LABEL_RE.test(name.text.trim())) continue;
+    rows.push({ side: side.kind, row, name: name.text.trim(), grade });
   }
   return rows;
+}
+
+// 목적: 블록 한 부에서 이름 칸에 글자가 있는 마지막 줄을 찾습니다(분반 표시 줄 포함).
+// 이유: 학생을 넣을 때 아래로 밀 범위와 블록을 늘릴지는 학생 줄만이 아니라 분반 표시 줄까지 보고 정해야 합니다.
+// 방법: 블록 끝에서 위로 올라가며 이름 칸이 비지 않은 첫 줄입니다. 없으면 칸 제목 줄입니다.
+function lastNameRow(book: Workbook, sheet: Sheet, block: Block, side: Side): number {
+  for (let row = block.lastRow; row > block.headerRow; row--) {
+    const name = readCell(book, sheet, cellRef(side.nameCol, row)).value;
+    if (name.kind === 'text' && name.text.trim()) return row;
+  }
+  return block.headerRow;
 }
 
 // 목적: 블록 하나에서 명부 줄과 앱 학생을 이름으로 짝짓습니다.
@@ -367,7 +438,7 @@ export function rosterCheck(book: Workbook, layout: RegisterLayout, students: St
 
 // 목적: 날짜 블록이 없으면 가장 최근 블록을 본떠 날짜 순서 자리에 만듭니다.
 // 이유: 그날 처음 쓸 때 블록을 만들고, 그날 블록은 맨 위에, 지난 날짜 블록은 날짜 순서 자리에 둡니다(결정 11, 설계 "다음 단계에서 정할 세부").
-// 방법: 위에서부터 날짜가 더 이른 첫 블록의 제목 줄에(없으면 마지막 블록 아래에) 가장 최근 블록의 줄 수만큼 줄을 넣고 그 블록을 본뜹니다. 날짜 제목을 바꾸고, 시각 제목이 '등원시간'이면 '등하원\n시간'으로 바꿉니다(결정 10). 학생 줄은 학년, 이름, 학교 칸만 남기고 비우고, 시각 칸에는 텍스트 서식을 붙입니다. 이미 있으면 그대로 둡니다. 바뀐 양식을 돌려줍니다.
+// 방법: 위에서부터 날짜가 더 이른 첫 블록의 제목 줄에(없으면 마지막 블록 아래에) 가장 최근 블록의 줄 수만큼 줄을 넣고 그 블록을 값까지 본뜹니다. 날짜 제목은 본뜬 제목과 같은 모양으로 바꾸고(dateTitleValue), 시각 제목이 '등원시간'이면 '등하원\n시간'으로 바꿉니다(결정 10). 학생 줄은 시각 칸만 비우고 텍스트 서식을 붙이며, 다른 칸은 빈칸까지 본뜬 값 그대로 둡니다(2026-12-17 "실제 명부" 1, 개발자). 이미 있으면 그대로 둡니다. 바뀐 양식을 돌려줍니다.
 export function ensureBlock(book: Workbook, layout: RegisterLayout, date: string): RegisterLayout {
   if (blockOf(layout, date)) return layout;
   const template = [...layout.blocks].sort((a, b) => (a.date < b.date ? 1 : -1))[0];
@@ -380,11 +451,9 @@ export function ensureBlock(book: Workbook, layout: RegisterLayout, date: string
   copyRows(sheet, template.titleRow >= at ? template.titleRow + length : template.titleRow, length, at);
   const shift = at - template.titleRow;
   const headerRow = template.headerRow + shift;
-  setCell(book, sheet, cellRef(template.dateCol, at), excelSerial(date));
-  const keep = new Set<number>();
+  const dateRef = cellRef(template.dateCol, at);
+  setCell(book, sheet, dateRef, dateTitleValue(readCell(book, sheet, dateRef).value, date));
   for (const side of template.sides) {
-    keep.add(side.gradeCol).add(side.nameCol);
-    if (side.schoolCol !== null) keep.add(side.schoolCol);
     const title = readCell(book, sheet, cellRef(side.timeCol, headerRow));
     if (REGISTER_ARRIVAL_TITLES.includes(titleText(title.value) ?? '')) {
       setCell(book, sheet, title.ref, REGISTER_TIME_TITLE, textStyle(book, title.style));
@@ -393,16 +462,15 @@ export function ensureBlock(book: Workbook, layout: RegisterLayout, date: string
   const timeCols = new Set(template.sides.map((s) => s.timeCol));
   const last = at + length - 1;
   for (const cell of listCells(book, sheet)) {
-    if (cell.row <= headerRow || cell.row > last || keep.has(cell.col)) continue;
-    if (timeCols.has(cell.col)) setCell(book, sheet, cell.ref, null, textStyle(book, cell.style));
-    else if (cell.value.kind !== 'empty') setCell(book, sheet, cell.ref, null);
+    if (cell.row <= headerRow || cell.row > last || !timeCols.has(cell.col)) continue;
+    setCell(book, sheet, cell.ref, null, textStyle(book, cell.style));
   }
   return rescan(book, layout);
 }
 
 // 목적: 앱 학생을 명부 블록 한 부의 학년 순서 자리에 적습니다.
 // 이유: 현황판에서 추가한 학생과 명부에 줄이 없는 재원생은 고른 부와 학년으로 명부에 들어가야 합니다(결정 8, 설계 라). 학생이 블록 줄보다 많아지면 블록을 길게 만듭니다(결정 12).
-// 방법: 그 부에서 학년이 더 높은 첫 줄 자리에(없으면 마지막 학생 아래에) 넣습니다. 그 부의 칸 값만 한 줄씩 밀어 같은 줄의 다른 부는 그대로 둡니다. 마지막 학생 아래에 빈 줄이 없으면 블록 끝에 줄을 하나 넣고 마지막 학생 줄을 본떠 값을 비웁니다. 이름은 부 표시((초)/(중))를 떼고 쓰고, 학교 칸은 비우고, 시각 칸은 텍스트 서식입니다. 이미 짝이 있으면 아무것도 하지 않습니다. 바뀐 양식을 돌려줍니다.
+// 방법: 그 부에서 학년이 같거나 낮은 마지막 학생 바로 아래에(그런 학생이 없으면 첫 학생 자리에) 넣으므로, 분반 표시 줄(화/목반)이 있으면 그 앞에 들어갑니다. 그 부의 칸 값만(제목 없는 열 포함) 한 줄씩 밀어 같은 줄의 다른 부는 그대로 둡니다. 이름 칸이 찬 마지막 줄(분반 표시 포함) 아래에 빈 줄이 없으면 블록 끝에 줄을 하나 넣고 그 줄을 본떠 값을 비웁니다. 이름은 부 표시((초)/(중))를 떼고 쓰고, 학교 칸은 비우고, 시각 칸은 텍스트 서식입니다. 이미 짝이 있으면 아무것도 하지 않습니다. 바뀐 양식을 돌려줍니다.
 export function placeStudent(book: Workbook, layout: RegisterLayout, date: string, student: StudentLike, kind: SideKind, grade: string): RegisterLayout {
   const rank = gradeRank(grade);
   if (rank === null) throw invalid('학년을 G1~G6, M1~M3, H1~H3처럼 골라 주세요.');
@@ -412,28 +480,28 @@ export function placeStudent(book: Workbook, layout: RegisterLayout, date: strin
   const sheet = layout.sheet;
   let side = block.sides.find((s) => s.kind === kind);
   if (!side) throw invalid(`명부의 ${date} 블록에 ${kind === '초' ? '초등부' : '중고등부'} 칸이 없습니다.`);
-  let rows = sideRows(book, sheet, block, side);
-  const lastStudent = rows.at(-1)?.row ?? block.headerRow;
-  if (lastStudent >= block.lastRow) {
-    if (lastStudent === block.headerRow) throw invalid(`명부의 ${date} 블록에 학생 줄이 없어 본뜰 줄이 없습니다.`);
+  const lastFilled = lastNameRow(book, sheet, block, side);
+  if (lastFilled >= block.lastRow) {
+    if (lastFilled === block.headerRow) throw invalid(`명부의 ${date} 블록에 학생 줄이 없어 본뜰 줄이 없습니다.`);
     const added = block.lastRow + 1;
     insertRows(book, sheet, added, 1);
-    copyRows(sheet, lastStudent, 1, added);
+    copyRows(sheet, lastFilled, 1, added);
     for (const cell of listCells(book, sheet)) {
       if (cell.row === added && cell.value.kind !== 'empty') setCell(book, sheet, cell.ref, null);
     }
     layout = rescan(book, layout);
     block = blockOf(layout, date) as Block;
     side = block.sides.find((s) => s.kind === kind) as Side;
-    rows = sideRows(book, sheet, block, side);
   }
   for (let col = side.firstCol; col <= side.lastCol; col++) {
-    if (readCell(book, sheet, cellRef(col, lastStudent + 1)).value.kind !== 'empty') {
-      throw invalid(`명부 ${cellRef(col, lastStudent + 1)} 칸이 비어 있지 않아 학생을 넣을 수 없습니다.`);
+    if (readCell(book, sheet, cellRef(col, lastFilled + 1)).value.kind !== 'empty') {
+      throw invalid(`명부 ${cellRef(col, lastFilled + 1)} 칸이 비어 있지 않아 학생을 넣을 수 없습니다.`);
     }
   }
-  const target = rows.find((r) => (gradeRank(r.grade) ?? -1) > rank)?.row ?? lastStudent + 1;
-  if (target <= lastStudent) shiftValuesDown(sheet, side.firstCol, side.lastCol, target, lastStudent);
+  const rows = sideRows(book, sheet, block, side);
+  const below = rows.filter((r) => (gradeRank(r.grade) ?? Infinity) <= rank).at(-1);
+  const target = below ? below.row + 1 : rows[0]?.row ?? lastFilled + 1;
+  if (target <= lastFilled) shiftValuesDown(sheet, side.firstCol, side.lastCol, target, lastFilled);
   const ref = (col: number) => cellRef(col, target);
   setCell(book, sheet, ref(side.gradeCol), grade.trim());
   setCell(book, sheet, ref(side.nameCol), nameKey(student.name).key);

@@ -326,6 +326,7 @@ const FAKE_REGISTER = {
 // 이유: 실제 명부를 열지 않고(학생 이름이 들어 있음) 엑셀 엔진을 같은 모양의 파일로 시험해야 합니다. 시험마다 수식이나 그림을 끼워 넣을 수 있게 zip으로 묶기 전의 부분을 돌려줍니다.
 // 방법: 첫 시트에 33줄 간격의 날짜 블록 셋(최근 날짜가 맨 위)을 둡니다. 블록마다 제목 줄 B:K 병합과 mm"월" dd"일" 날짜, 둘째 줄 칸 제목, 왼쪽 1~4열과 오른쪽 13~18열 학생 줄, 채우기 색, 줄바꿈이 켜진 h:mm 서식의 글자 시각 칸을 넣습니다. 2·3번 시트는 비웁니다. [경로, XML] 목록을 돌려줍니다.
 // options(명부 규칙 시험용, 없으면 위 기본 명부): blockRows는 블록 간격, blocks는 위에서부터 { date, left: [[학년, 이름]], right: [[학년, 이름, 학교]], leftTimes, rightTimes }입니다. 시각은 학생 순서대로 글자(줄바꿈 가능), 숫자(엑셀 값), 없으면 빈칸입니다. 높이만 있는 빈 줄(블록 21번째 줄)은 블록 안에 자리가 있을 때만 넣습니다.
+// academy: true면 2026-12-17에 읽은 실제 명부의 모양을 따릅니다(ACADEMY-REGISTER §6 12-17 "실제 명부"). 날짜 제목은 'YYYY/MM/DD 요일' 글자이고, 학년 칸 제목은 왼쪽은 비고 오른쪽은 '중등부'이며, 중고등부 이름 칸에는 제목이 없습니다. 왼쪽 부는 A~L(I열은 제목 없음), 오른쪽 부는 M~V(V열은 제목 없음)이고, 학생 줄의 ORT(F), I, 특이사항(L), 문법(T), V열에 값을 넣습니다. 학년이 ''인 줄은 학년 칸을 비웁니다(분반 표시 줄).
 function fakeRegisterParts(options = {}) {
   const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -364,23 +365,33 @@ function fakeRegisterParts(options = {}) {
     return typeof value === 'number' ? `<c r="${col(c)}${r}" s="3"><v>${value}</v></c>` : text(c, r, 3, value);
   };
 
+  const academy = options.academy === true;
+  const dateText = (date) => {
+    const [y, m, d] = date.split('-').map(Number);
+    return `${date.replaceAll('-', '/')} ${'일월화수목금토'[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]}요일`;
+  };
+  const lastCol = academy ? 22 : 18;
   const rows = [];
   let lastRow = 1;
   blocks.forEach((block, b) => {
     const top = tops[b];
-    const title = [`<c r="B${top}" s="1"><v>${serial(block.date)}</v></c>`];
+    const title = [academy ? text(2, top, 1, dateText(block.date)) : `<c r="B${top}" s="1"><v>${serial(block.date)}</v></c>`];
     for (let c = 3; c <= 11; c++) title.push(empty(c, top, 1));
-    rows.push(`<row r="${top}" spans="1:18" ht="24" customHeight="1">${title.join('')}</row>`);
-    const headers = [[1, '학년'], [2, '이름'], [3, '등하원\n시간'], [4, '숙제'], [13, '학년'], [14, '이름'], [15, '학교'], [16, '등원시간'], [17, '단어/문법숙제'], [18, '숙제']];
-    rows.push(`<row r="${top + 1}" spans="1:18" ht="33" customHeight="1">${headers.map(([c, h]) => text(c, top + 1, 2, h)).join('')}</row>`);
+    rows.push(`<row r="${top}" spans="1:${lastCol}" ht="24" customHeight="1">${title.join('')}</row>`);
+    const headers = academy
+      ? [[2, '이름'], [3, '등하원\n시간'], [4, '숙제'], [5, '단어/문법숙제'], [6, 'ORT'], [7, 'RG'], [8, '다독'], [10, '발음을 부탁해'], [11, '컴무비'], [12, '특이사항'],
+        [13, '중등부'], [15, '학교'], [16, '등원시간'], [17, '단어/문법숙제'], [18, '숙제'], [19, 'ORT'], [20, '문법'], [21, '다독']]
+      : [[1, '학년'], [2, '이름'], [3, '등하원\n시간'], [4, '숙제'], [13, '학년'], [14, '이름'], [15, '학교'], [16, '등원시간'], [17, '단어/문법숙제'], [18, '숙제']];
+    rows.push(`<row r="${top + 1}" spans="1:${lastCol}" ht="33" customHeight="1">${headers.map(([c, h]) => text(c, top + 1, 2, h)).join('')}</row>`);
     const count = Math.max(block.left.length, block.right.length);
     for (let i = 0; i < count; i++) {
       const r = top + 2 + i;
       const cells = [];
       const left = block.left[i];
       if (left) {
-        cells.push(text(1, r, 4, left[0]), text(2, r, i % 2 ? 5 : 4, left[1]), timeCell(3, r, block.leftTimes?.[i]));
+        cells.push(left[0] ? text(1, r, 4, left[0]) : empty(1, r, 4), text(2, r, i % 2 ? 5 : 4, left[1]), timeCell(3, r, block.leftTimes?.[i]));
         cells.push(b === 0 && i === 0 ? `<c r="D${r}" s="4" t="inlineStr"><is><t>O</t></is></c>` : empty(4, r, 4));
+        if (academy && left[0]) cells.push(text(6, r, 4, `ORT ${i + 1}`), ...(i === 0 ? [text(9, r, 4, '보충')] : []), ...(i === 1 ? [text(12, r, 4, '조퇴 예정')] : []));
       }
       const right = block.right[i];
       if (right) {
@@ -388,8 +399,9 @@ function fakeRegisterParts(options = {}) {
         cells.push(b === 0 && i === 0 && right[2] === '새솔중' ? `<c r="O${r}" s="4" t="s"><v>${richSchool}</v></c>` : text(15, r, 4, right[2]));
         cells.push(timeCell(16, r, block.rightTimes?.[i]));
         cells.push(empty(17, r, 4), empty(18, r, 4));
+        if (academy) cells.push(text(20, r, 4, `문법 ${i + 1}`), ...(i === 0 ? [text(22, r, 4, '상담')] : []));
       }
-      rows.push(`<row r="${r}" spans="1:18" ht="30" customHeight="1">${cells.join('')}</row>`);
+      rows.push(`<row r="${r}" spans="1:${lastCol}" ht="30" customHeight="1">${cells.join('')}</row>`);
       lastRow = r;
     }
     // 칸은 없고 높이만 있는 줄입니다. 엑셀은 이런 줄을 닫는 태그 없이 쓰기도 합니다.
@@ -401,7 +413,7 @@ function fakeRegisterParts(options = {}) {
   const merges = tops.map((top) => `<mergeCell ref="B${top}:K${top}"/>`).join('');
   const widths = [[1, 5], [2, 10], [3, 9], [4, 6], [13, 5], [14, 10], [15, 12], [16, 9], [17, 14], [18, 6]];
   const sheet1 = `${HEAD}<worksheet xmlns="${MAIN}" xmlns:r="${REL}">`
-    + `<dimension ref="A1:R${lastRow}"/>`
+    + `<dimension ref="A1:${academy ? 'V' : 'R'}${lastRow}"/>`
     + '<sheetViews><sheetView tabSelected="1" workbookViewId="0"><selection activeCell="A1" sqref="A1"/></sheetView></sheetViews>'
     + '<sheetFormatPr defaultRowHeight="16.5"/>'
     + `<cols>${widths.map(([c, w]) => `<col min="${c}" max="${c}" width="${w}" customWidth="1"/>`).join('')}</cols>`

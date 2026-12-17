@@ -1,5 +1,5 @@
 // 목적: 학원 명부(.xlsx)를 읽고 고쳐 쓰는 엑셀 엔진입니다. 시트 칸 읽기와 쓰기, 공유 문자열, 텍스트 서식 더하기, 줄 밀기와 병합 옮기기, 블록 본뜨기, 다룰 줄 모르는 것 찾기를 맡습니다.
-// 사용처: 명부 규칙(lib/register.ts)이 부르고, 연동 실행(lib/sync.ts, 5단계)이 부를 자리입니다. tests/workbook.test.js와 tests/register.test.js가 시험합니다.
+// 사용처: 명부 규칙(lib/register.ts)과 연동 실행(lib/sync.ts)이 부릅니다. tests/workbook.test.js와 tests/register.test.js가 시험합니다.
 // 근거: DEC-23을 채우는 엑셀 라이브러리가 없어(ACADEMY-REGISTER §4) 내장 zlib로 직접 짭니다. 원장 파일의 서식을 지키려고 고친 시트와 공유 문자열, 스타일만 다시 쓰고 나머지 항목은 lib/zip.ts가 바이트 그대로 옮깁니다. 파일 읽기와 쓰기(fs)는 부르는 쪽이 합니다.
 
 import path from 'node:path';
