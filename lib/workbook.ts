@@ -1,5 +1,5 @@
 // 목적: 학원 명부(.xlsx)를 읽고 고쳐 쓰는 엑셀 엔진입니다. 시트 칸 읽기와 쓰기, 공유 문자열, 텍스트 서식 더하기, 줄 밀기와 병합 옮기기, 블록 본뜨기, 다룰 줄 모르는 것 찾기를 맡습니다.
-// 사용처: 명부 규칙(lib/register.ts, 4단계)과 연동 실행(lib/sync.ts, 5단계)이 부를 자리입니다. 지금은 tests/workbook.test.js만 부릅니다.
+// 사용처: 명부 규칙(lib/register.ts)이 부르고, 연동 실행(lib/sync.ts, 5단계)이 부를 자리입니다. tests/workbook.test.js와 tests/register.test.js가 시험합니다.
 // 근거: DEC-23을 채우는 엑셀 라이브러리가 없어(ACADEMY-REGISTER §4) 내장 zlib로 직접 짭니다. 원장 파일의 서식을 지키려고 고친 시트와 공유 문자열, 스타일만 다시 쓰고 나머지 항목은 lib/zip.ts가 바이트 그대로 옮깁니다. 파일 읽기와 쓰기(fs)는 부르는 쪽이 합니다.
 
 import path from 'node:path';
@@ -45,6 +45,8 @@ export interface Workbook {
   readonly addedStrings: string[]; // 새로 더한 <si>
   readonly xfs: string[]; // cellXfs의 <xf> 원문
   readonly addedXfs: string[];
+  readonly mainPath: string; // 통합 문서 부분(xl/workbook.xml). 정의된 이름이 여기에 있습니다
+  readonly changed: Set<string>; // texts에서 고친 부분. 저장할 때 다시 씁니다
   sstPath: string | null;
   stylesPath: string | null;
 }
@@ -209,7 +211,7 @@ function relsPath(part: string): string {
 
 // 목적: 엑셀 파일(zip 바이트)을 열어 시트 목록, 공유 문자열, 칸 서식 목록을 읽습니다.
 // 이유: 명부를 읽거나 고치기 전에 어느 부분이 어느 시트인지 알아야 합니다.
-// 방법: zip 목록을 읽고, _rels/.rels에서 통합 문서를, 그 관계 파일에서 시트(통합 문서의 순서대로)와 공유 문자열, 스타일을 찾습니다. 공유 문자열은 <si>마다 글자와 서식 없는 글자인지를, 스타일은 cellXfs의 <xf>를 원문으로 둡니다. 시트 내용은 openSheet에서 읽습니다.
+// 방법: zip 목록을 읽고, _rels/.rels에서 통합 문서를, 그 관계 파일에서 시트(통합 문서의 순서대로)와 공유 문자열, 스타일을 찾습니다. 공유 문자열은 <si>마다 글자와 서식 없는 글자인지를, 스타일은 cellXfs의 <xf>를 원문으로 둡니다. 통합 문서 부분의 경로(mainPath)는 정의된 이름을 옮길 때 씁니다. 시트 내용은 openSheet에서 읽습니다.
 export async function openWorkbook(bytes: Buffer): Promise<Workbook> {
   const entries = readZip(bytes);
   const base = { entries, texts: new Map<string, string>() };
@@ -232,6 +234,8 @@ export async function openWorkbook(bytes: Buffer): Promise<Workbook> {
     addedStrings: [],
     xfs: [],
     addedXfs: [],
+    mainPath: main.target,
+    changed: new Set(),
     sstPath: rels.find((r) => r.type.endsWith('/sharedStrings'))?.target ?? null,
     stylesPath: rels.find((r) => r.type.endsWith('/styles'))?.target ?? null,
   };
@@ -368,13 +372,10 @@ function sharedString(book: Workbook, text: string): number {
   return book.strings.length - 1;
 }
 
-// 목적: 칸 하나에 글자나 숫자를 쓰거나, 값을 지웁니다.
-// 이유: 명부 규칙이 시각 칸(줄바꿈 든 글자), 날짜 제목(숫자), 본뜬 블록의 비울 칸을 씁니다.
-// 방법: 줄과 칸이 없으면 번호 순서 자리에 만듭니다. t와 값 메타데이터(cm, vm)를 빼고, style을 주면 s를 바꿉니다(0이면 뺌). null이면 값만 지우고 서식은 둡니다. 숫자는 <v>, 글자는 공유 문자열(없는 파일이면 인라인 글자)로 씁니다. 줄바꿈은 LF로 맞춥니다. 같은 값을 다시 써도 칸은 하나입니다.
-export function setCell(book: Workbook, sheet: Sheet, ref: string, value: string | number | null, style?: number): void {
-  const { col, row } = parseRef(ref);
-  if (typeof value === 'number' && !Number.isFinite(value)) throw new Error(`${ref}: 칸에 쓸 수 없는 숫자입니다.`);
-  if (style !== undefined && !(Number.isInteger(style) && style >= 0 && style < book.xfs.length)) throw new Error(`${ref}: 없는 칸 서식입니다.`);
+// 목적: 줄과 열의 칸을 찾고, 없으면 번호 순서 자리에 빈 칸으로 만듭니다.
+// 이유: 칸 쓰기(setCell)와 값 밀기(shiftValuesDown)가 아직 없는 칸에도 써야 합니다.
+// 방법: 줄이 없으면 줄 번호 순서 자리에, 칸이 없으면 열 순서 자리에 끼워 넣고 그 칸을 돌려줍니다.
+function ensureCell(sheet: Sheet, row: number, col: number): Cell {
   let line = sheet.rows.find((r) => r.r === row);
   if (!line) {
     line = { r: row, attrs: [], cells: [] };
@@ -387,6 +388,17 @@ export function setCell(book: Workbook, sheet: Sheet, ref: string, value: string
     const at = line.cells.findIndex((c) => c.col > col);
     line.cells.splice(at < 0 ? line.cells.length : at, 0, cell);
   }
+  return cell;
+}
+
+// 목적: 칸 하나에 글자나 숫자를 쓰거나, 값을 지웁니다.
+// 이유: 명부 규칙이 시각 칸(줄바꿈 든 글자), 날짜 제목(숫자), 본뜬 블록의 비울 칸을 씁니다.
+// 방법: 줄과 칸이 없으면 ensureCell로 만듭니다. t와 값 메타데이터(cm, vm)를 빼고, style을 주면 s를 바꿉니다(0이면 뺌). null이면 값만 지우고 서식은 둡니다. 숫자는 <v>, 글자는 공유 문자열(없는 파일이면 인라인 글자)로 씁니다. 줄바꿈은 LF로 맞춥니다. 같은 값을 다시 써도 칸은 하나입니다.
+export function setCell(book: Workbook, sheet: Sheet, ref: string, value: string | number | null, style?: number): void {
+  const { col, row } = parseRef(ref);
+  if (typeof value === 'number' && !Number.isFinite(value)) throw new Error(`${ref}: 칸에 쓸 수 없는 숫자입니다.`);
+  if (style !== undefined && !(Number.isInteger(style) && style >= 0 && style < book.xfs.length)) throw new Error(`${ref}: 없는 칸 서식입니다.`);
+  const cell = ensureCell(sheet, row, col);
   for (const name of ['t', 'cm', 'vm']) setAttr(cell.attrs, name, null);
   if (style !== undefined) setAttr(cell.attrs, 's', style === 0 ? null : String(style));
   if (value === null) cell.inner = null;
@@ -433,10 +445,49 @@ export function textStyle(book: Workbook, style: number): number {
   return book.xfs.length - 1;
 }
 
+// 정의된 이름의 한 조각: 시트 이름(작은따옴표로 싸거나 그대로)!칸, 범위, 줄 범위($1:$2), 열 범위($A:$B)
+const NAME_PART_RE = /(?:'((?:[^']|'')+)'|([^'!,()\s]+))!(\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?|\$?\d+:\$?\d+|\$?[A-Z]{1,3}:\$?[A-Z]{1,3})/y;
+const DEFINED_NAME_RE = /(<definedName\b[^>]*>)([\s\S]*?)(<\/definedName>)/g;
+
+// 목적: 정의된 이름의 내용이 시트!범위만 쉼표로 이은 것이면, 이 시트를 가리키는 범위의 줄을 옮긴 내용을 돌려줍니다.
+// 이유: 일지 시트의 인쇄 영역, 인쇄 제목, 이름 붙인 범위는 줄을 넣을 때 엑셀처럼 함께 옮겨야 합니다(2026-12-17 결정 1). 수식처럼 다른 모양의 이름은 옮기는 법을 모르므로 쓰지 않는 이유로 남겨야 합니다.
+// 방법: 앞에서부터 NAME_PART_RE와 쉼표를 번갈아 읽어 끝까지 읽히지 않으면 null입니다. 시트 이름이 sheetName인 조각만 칸 범위와 줄 범위의 줄 번호를 move로 바꾸고, $ 표시와 열 범위는 그대로 둡니다. 다른 시트 조각은 글자 그대로 둡니다.
+function shiftNameText(text: string, sheetName: string, move: (row: number) => number): string | null {
+  const parts: string[] = [];
+  let pos = 0;
+  while (true) {
+    NAME_PART_RE.lastIndex = pos;
+    const m = NAME_PART_RE.exec(text);
+    if (!m) return null;
+    const name = m[1] !== undefined ? m[1].replace(/''/g, "'") : m[2];
+    const area = m[3];
+    const shift = (s: string) => String(Math.min(move(Number(s)), EXCEL_MAX_ROW));
+    let moved = area;
+    if (name.toLowerCase() === sheetName.toLowerCase()) { // 엑셀의 시트 이름은 대소문자를 가리지 않습니다
+      moved = /[A-Z]\$?\d/.test(area)
+        ? area.replace(/(\$?[A-Z]{1,3}\$?)(\d+)/g, (_, c: string, r: string) => c + shift(r))
+        : /^\$?\d/.test(area) ? area.replace(/(\$?)(\d+)/g, (_, d: string, r: string) => d + shift(r)) : area;
+    }
+    parts.push(m[0].slice(0, m[0].length - area.length) + moved);
+    pos = NAME_PART_RE.lastIndex;
+    if (pos === text.length) return parts.join(',');
+    if (text[pos] !== ',') return null;
+    pos += 1;
+  }
+}
+
+// 목적: 통합 문서 XML에서 이 시트 기준으로 옮길 수 있는 정의된 이름을 지운 XML을 만듭니다.
+// 이유: unknownParts가 옮길 수 있는 이름(인쇄 영역 등)을 모르는 것으로 세지 않게 해야 합니다.
+// 방법: definedName마다 내용을 풀어 shiftNameText가 읽으면 그 요소를 빼고, 못 읽으면 그대로 둡니다.
+function withoutMovableNames(xml: string, sheetName: string): string {
+  return xml.replace(DEFINED_NAME_RE, (whole: string, _open: string, body: string) =>
+    (shiftNameText(decodeXml(body), sheetName, (r) => r) === null ? whole : ''));
+}
+
 // 목적: at번 줄 위에 빈 줄 count개를 넣고 그 아래 줄을 모두 밉니다.
 // 이유: 새 날짜 블록은 일지 맨 위에 넣고, 그 아래 줄은 블록 길이만큼 밀어야 합니다(결정 11).
-// 방법: at 이상인 줄의 번호에 count를 더합니다(칸 주소는 쓸 때 줄 번호로 다시 만듭니다). 병합, 범위(dimension), 오류 무시(ignoredError)의 sqref도 같은 규칙으로 옮깁니다. 그 밖에 줄을 가리키는 것이 든 시트는 unknownParts가 찾아 쓰지 않습니다. 엑셀 줄 한도를 넘으면 쓰지 않습니다.
-export function insertRows(sheet: Sheet, at: number, count: number): void {
+// 방법: at 이상인 줄의 번호에 count를 더합니다(칸 주소는 쓸 때 줄 번호로 다시 만듭니다). 병합, 범위(dimension), 오류 무시(ignoredError)의 sqref도 같은 규칙으로 옮깁니다. 통합 문서의 정의된 이름 중 시트!범위만으로 된 것도 엑셀처럼 옮깁니다(2026-12-17 결정 1). 그 밖에 줄을 가리키는 것이 든 시트는 unknownParts가 찾아 쓰지 않습니다. 엑셀 줄 한도를 넘으면 쓰지 않습니다.
+export function insertRows(book: Workbook, sheet: Sheet, at: number, count: number): void {
   if (!Number.isInteger(at) || at < 1 || !Number.isInteger(count) || count < 1) throw new Error('넣을 줄 위치나 개수가 올바르지 않습니다.');
   if (Math.max(sheet.rows.at(-1)?.r ?? 0, at) + count > EXCEL_MAX_ROW) throw invalid('줄을 넣으면 엑셀의 줄 한도를 넘습니다.');
   const move = (row: number) => (row >= at ? row + count : row);
@@ -445,12 +496,23 @@ export function insertRows(sheet: Sheet, at: number, count: number): void {
   if (sheet.dimension) sheet.dimension = mapRange(sheet.dimension, move);
   sheet.tail = sheet.tail.replace(/(<ignoredError\b[^>]*?\bsqref=")([^"]*)(")/g,
     (_, open: string, refs: string, close: string) => open + refs.trim().split(/\s+/).map((r) => mapRange(r, move)).join(' ') + close);
+  const mainXml = book.texts.get(book.mainPath);
+  if (mainXml !== undefined) {
+    const next = mainXml.replace(DEFINED_NAME_RE, (whole: string, open: string, body: string, close: string) => {
+      const moved = shiftNameText(decodeXml(body), sheet.name, move);
+      return moved === null || moved === decodeXml(body) ? whole : open + xmlText(moved) + close;
+    });
+    if (next !== mainXml) {
+      book.texts.set(book.mainPath, next);
+      book.changed.add(book.mainPath);
+    }
+  }
   sheet.dirty = true;
 }
 
 // 목적: from번 줄부터 count줄을 to번 줄부터의 빈 자리에 본뜹니다.
 // 이유: 새 날짜 블록은 가장 최근 블록의 서식, 병합, 줄 높이, 학생 순서를 그대로 따라야 합니다(결정 11). 블록이 길어지면 학생 줄 하나를 여러 번 본뜹니다(결정 12).
-// 방법: 본뜰 자리에 줄이나 병합이 있으면 부르는 쪽의 잘못이라 멈춥니다. 본뜰 줄 안에 다 든 병합은 같은 거리만큼 옮겨 더하고, 줄 범위를 걸친 병합이 있으면 쓰지 않습니다. 줄 속성(높이, 서식)과 칸(서식, 값)을 그대로 복사합니다. 값을 비우거나 바꾸는 것은 부르는 쪽이 setCell로 합니다.
+// 방법: 본뜰 자리에 줄이나 병합이 있으면 부르는 쪽의 잘못이라 멈춥니다. 본뜰 줄 안에 다 든 병합은 같은 거리만큼 옮겨 더하고, 줄 범위를 걸친 병합이 있으면 쓰지 않습니다. 오류 무시(ignoredError) 범위는 본뜰 줄과 겹치는 부분만 잘라 같은 거리만큼 옮겨 같은 요소에 더합니다(2026-12-17 결정 3). 줄 속성(높이, 서식)과 칸(서식, 값)을 그대로 복사합니다. 값을 비우거나 바꾸는 것은 부르는 쪽이 setCell로 합니다.
 export function copyRows(sheet: Sheet, from: number, count: number, to: number): void {
   if (![from, count, to].every((n) => Number.isInteger(n) && n >= 1)) throw new Error('본뜰 줄 위치나 개수가 올바르지 않습니다.');
   const last = from + count - 1;
@@ -478,6 +540,64 @@ export function copyRows(sheet: Sheet, from: number, count: number, to: number):
   sheet.rows.push(...copies);
   sheet.rows.sort((a, b) => a.r - b.r);
   sheet.merges.push(...added);
+  sheet.tail = sheet.tail.replace(/(<ignoredError\b[^>]*?\bsqref=")([^"]*)(")/g, (_, open: string, refs: string, close: string) => {
+    const list = refs.trim().split(/\s+/);
+    const copied = list.flatMap((range) => {
+      const [a, b = a] = range.split(':').map(parseRef);
+      const top = Math.max(a.row, from);
+      const bottom = Math.min(b.row, last);
+      if (top > bottom) return [];
+      const start = cellRef(a.col, top - from + to);
+      const end = cellRef(b.col, bottom - from + to);
+      return [start === end ? start : `${start}:${end}`];
+    });
+    return open + [...list, ...copied].join(' ') + close;
+  });
+  sheet.dirty = true;
+}
+
+// 목적: firstCol~lastCol 열에서 fromRow~lastRow 줄의 값을 한 줄씩 아래로 밀고, fromRow 줄의 값을 비웁니다.
+// 이유: 명부에 학생을 학년 순서 자리에 넣을 때 그 부의 칸만 밀어야 합니다. 같은 줄의 다른 부 학생은 움직이면 안 되고, 줄마다 다른 채우기 색과 테두리는 자리에 남아야 합니다(결정 8).
+// 방법: 밀려 들어갈 lastRow+1 줄의 그 열들은 값이 비어 있어야 하고, 범위에 걸친 병합이 있으면 쓰지 않습니다. 아래 줄부터 칸의 값(내용과 t, cm, vm)만 옮기고 서식(s)은 자리에 둡니다. 옮겨 갈 칸이 없으면 원래 칸의 서식으로 만들고, lastRow+1 줄이 아예 없었으면 lastRow 줄의 속성(높이 등)으로 만듭니다.
+export function shiftValuesDown(sheet: Sheet, firstCol: number, lastCol: number, fromRow: number, lastRow: number): void {
+  if (![firstCol, lastCol, fromRow, lastRow].every((n) => Number.isInteger(n) && n >= 1) || firstCol > lastCol || fromRow > lastRow) {
+    throw new Error('밀 칸의 범위가 올바르지 않습니다.');
+  }
+  if (lastRow + 1 > EXCEL_MAX_ROW) throw invalid('줄을 밀면 엑셀의 줄 한도를 넘습니다.');
+  const find = (row: number, col: number) => sheet.rows.find((r) => r.r === row)?.cells.find((c) => c.col === col);
+  for (let col = firstCol; col <= lastCol; col++) {
+    if (find(lastRow + 1, col)?.inner != null) throw new Error('밀려 들어갈 칸이 비어 있지 않습니다.');
+  }
+  const crossing = sheet.merges.some((range) => {
+    const [a, b = a] = range.split(':').map(parseRef);
+    return a.row <= lastRow + 1 && b.row >= fromRow && a.col <= lastCol && b.col >= firstCol;
+  });
+  if (crossing) throw invalid('밀어야 할 칸에 병합이 있습니다.');
+  const lastLine = sheet.rows.find((r) => r.r === lastRow);
+  if (lastLine && !sheet.rows.some((r) => r.r === lastRow + 1)) {
+    // 아무것도 없던 줄이라 다른 부의 칸도 없으므로, 밀려 온 학생 줄의 높이를 그대로 본떠도 됩니다.
+    const at = sheet.rows.indexOf(lastLine) + 1;
+    sheet.rows.splice(at, 0, { r: lastRow + 1, attrs: lastLine.attrs.map(([k, v]): [string, string] => [k, v]), cells: [] });
+  }
+  const VALUE_ATTRS = ['t', 'cm', 'vm'];
+  for (let row = lastRow; row >= fromRow; row--) {
+    for (let col = firstCol; col <= lastCol; col++) {
+      const source = find(row, col);
+      let target = find(row + 1, col);
+      if (!target) {
+        if (!source) continue;
+        target = ensureCell(sheet, row + 1, col);
+        const s = attrOf(source.attrs, 's');
+        if (s !== undefined) setAttr(target.attrs, 's', s);
+      }
+      for (const name of VALUE_ATTRS) setAttr(target.attrs, name, source ? attrOf(source.attrs, name) ?? null : null);
+      target.inner = source?.inner ?? null;
+      if (source) {
+        for (const name of VALUE_ATTRS) setAttr(source.attrs, name, null);
+        source.inner = null;
+      }
+    }
+  }
   sheet.dirty = true;
 }
 
@@ -500,7 +620,7 @@ function topLevelNames(xml: string): string[] {
 
 // 목적: 시트에 이 엔진이 다룰 줄 모르는 것이 있는지 찾습니다.
 // 이유: 줄을 밀면 수식, 그림, 표, 조건부 서식처럼 칸이나 줄을 가리키는 것이 어긋나는데, 이 엔진은 그것들을 옮기지 못합니다. 그런 시트에는 쓰지 않고 현황판에 알려야 합니다(결정 13).
-// 방법: 시트의 최상위 요소 중 KNOWN_ELEMENTS 밖의 것(이름 그대로), 칸의 수식('formula'), sheetData 안의 모르는 것을 모읍니다. 그리고 xl/ 아래의 다른 XML(공유 문자열 빼고)이 '시트 이름'!처럼 이 시트를 가리키면 'reference:<경로>'를 더합니다(정의된 이름, 다른 시트의 수식, 차트, 피벗). 없으면 빈 목록입니다.
+// 방법: 시트의 최상위 요소 중 KNOWN_ELEMENTS 밖의 것(이름 그대로), 칸의 수식('formula'), sheetData 안의 모르는 것을 모읍니다. 그리고 xl/ 아래의 다른 XML(공유 문자열 빼고)이 '시트 이름'!처럼 이 시트를 가리키면 'reference:<경로>'를 더합니다(수식 모양의 정의된 이름, 다른 시트의 수식, 차트, 피벗). insertRows가 옮기는 시트!범위 모양의 정의된 이름은 세지 않습니다(2026-12-17 결정 1). 없으면 빈 목록입니다.
 export async function unknownParts(book: Workbook, sheet: Sheet): Promise<string[]> {
   const found = new Set<string>(sheet.odd);
   for (const name of topLevelNames(`${sheet.head}<sheetData/>${sheet.tail}`)) {
@@ -511,7 +631,9 @@ export async function unknownParts(book: Workbook, sheet: Sheet): Promise<string
   const pointer = new RegExp(`(?:'${escape(sheet.name.replace(/'/g, "''"))}'|(?<![\\p{L}\\p{N}_.])${escape(sheet.name)})!`, 'iu');
   for (const entry of book.entries) {
     if (!/^xl\/.+\.(xml|vml)$/i.test(entry.name) || entry.name === sheet.path || entry.name === book.sstPath) continue;
-    if (pointer.test(decodeXml(await partText(book, entry.name)))) found.add(`reference:${entry.name}`);
+    let xml = await partText(book, entry.name);
+    if (entry.name === book.mainPath) xml = withoutMovableNames(xml, sheet.name);
+    if (pointer.test(decodeXml(xml))) found.add(`reference:${entry.name}`);
   }
   return [...found];
 }
@@ -553,7 +675,7 @@ function sheetXml(sheet: Sheet): string {
 
 // 목적: 고친 통합 문서를 엑셀 파일(zip 바이트)로 씁니다.
 // 이유: 원장 파일에서 고친 부분만 바꾸고 나머지는 바이트 그대로 둬야 합니다.
-// 방법: 고친 시트마다 unknownParts를 다시 봐서 모르는 것이 있으면 쓰지 않습니다(invalid). 고친 시트는 sheetXml로, 공유 문자열은 원래 XML 끝에 새 <si>를 붙이고 uniqueCount를 고쳐, 스타일은 cellXfs 끝에 새 <xf>를 붙이고 count를 고쳐 바꿉니다. 나머지 항목은 writeZip이 원래 바이트로 옮깁니다. 같은 book을 두 번 저장해도 결과가 같습니다.
+// 방법: 고친 시트마다 unknownParts를 다시 봐서 모르는 것이 있으면 쓰지 않습니다(invalid). 고친 시트는 sheetXml로, 공유 문자열은 원래 XML 끝에 새 <si>를 붙이고 uniqueCount를 고쳐, 스타일은 cellXfs 끝에 새 <xf>를 붙이고 count를 고쳐 바꿉니다. 정의된 이름을 옮긴 통합 문서 부분(changed)은 고친 글자 그대로 씁니다. 나머지 항목은 writeZip이 원래 바이트로 옮깁니다. 같은 book을 두 번 저장해도 결과가 같습니다.
 export async function saveWorkbook(book: Workbook): Promise<Buffer> {
   const setPart = (name: string, xml: string) => {
     const entry = book.entries.find((e) => e.name === name);
@@ -566,6 +688,7 @@ export async function saveWorkbook(book: Workbook): Promise<Buffer> {
     if (unknown.length) throw invalid(`'${sheet.name}' 시트에 앱이 다루지 못하는 내용이 있어 쓰지 않습니다(${unknown.join(', ')}).`);
     setPart(sheet.path, sheetXml(sheet));
   }
+  for (const name of book.changed) setPart(name, book.texts.get(name) ?? '');
   if (book.addedStrings.length && book.sstPath) {
     let xml = (await partText(book, book.sstPath)).replace(/<sst\b([^>]*?)\s*\/>/, (_, a: string) => `<sst${a}></sst>`);
     xml = xml.replace('</sst>', () => `${book.addedStrings.join('')}</sst>`);

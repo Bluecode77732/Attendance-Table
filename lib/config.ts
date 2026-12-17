@@ -30,6 +30,16 @@ export const EXCEL_EPOCH_OFFSET_DAYS = 25_569; // 엑셀 날짜 값은 1899-12-3
 export const ZIP_DOS_DATE = (1 << 5) | 1; // 1980-01-01. 기록 파일(zip) 안 항목의 수정 날짜는 쓰이지 않아 고정합니다
 export const EXCEL_MAX_ROW = 1_048_576; // 엑셀 시트의 줄 수 한도
 export const EXCEL_MAX_COL = 16_384; // 엑셀 시트의 열 수 한도(XFD)
+export const EXCEL_TWO_DIGIT_YEAR_CUTOFF = 30; // 엑셀은 3-00처럼 친 두 자리 해 00~29를 2000년대, 30~99를 1900년대로 읽습니다
+export const REGISTER_NAME_TITLES = ['이름', '성명']; // 명부에서 이름 칸으로 보는 제목(공백을 뺀 글자, 결정 13)
+export const REGISTER_GRADE_TITLES = ['학년'];
+export const REGISTER_SCHOOL_TITLES = ['학교', '학교명'];
+export const REGISTER_TIME_WORD = '시간'; // 제목에 이 말이 들면 시각 칸입니다(등하원 시간, 등원시간, 출결 시간. 2026-12-17 결정 2)
+export const REGISTER_TIME_TITLE = '등하원\n시간'; // 앱이 쓰는 시각 칸 제목(결정 10)
+export const REGISTER_ARRIVAL_TITLES = ['등원시간']; // 새 블록에서 REGISTER_TIME_TITLE로 바꿀 제목(공백을 뺀 글자). 하원 시각도 쓰므로 바꿉니다
+export const REGISTER_AFTERNOON_LAST_HOUR = 9; // 원장이 친 1시~이 시는 오후로 읽습니다(결정 5)
+export const REGISTER_YEAR_MIN = 2000; // 날짜 제목으로 보는 해의 범위
+export const REGISTER_YEAR_MAX = 2099;
 export const ZIP_ENTRY_MAX = 32_000_000; // 바깥 zip(학원 명부)의 항목 하나를 풀 수 있는 최대 크기. 지금 명부 전체가 약 49KB이고, 손상된 파일이 메모리를 다 쓰지 않게 막습니다
 export const BODY_MAX = 64_000; // 500명 한 번 붙여넣기(반 이름이 길면 약 40KB)가 들어가는 크기. 끝없는 요청에 메모리가 바닥나지 않게 상한은 둡니다
 

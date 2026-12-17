@@ -143,7 +143,7 @@ describe('명부 엑셀 엔진', () => {
     const sheet = await wb.openSheet(book, SHEET);
     const before = wb.listCells(book, sheet);
     const rows = FAKE_REGISTER.blockRows;
-    wb.insertRows(sheet, 1, rows);
+    wb.insertRows(book, sheet, 1, rows);
     wb.copyRows(sheet, 1 + rows, rows, 1);
     assert.deepEqual(wb.mergedRanges(sheet), ['B1:K1', 'B34:K34', 'B67:K67', 'B100:K100']);
     const after = new Map(wb.listCells(book, sheet).map((c) => [c.ref, c]));
@@ -163,7 +163,8 @@ describe('명부 엑셀 엔진', () => {
     for (const r of [1, 2, 3, 21]) assert.equal(rowTag(r), rowTag(r + rows), `${r}행 높이`);
     assert.match(rowTag(1), /ht="24" customHeight="1"/);
     assert.match(xml, /<mergeCells count="4"><mergeCell ref="B1:K1"\/><mergeCell ref="B34:K34"\/><mergeCell ref="B67:K67"\/><mergeCell ref="B100:K100"\/><\/mergeCells>/);
-    assert.match(xml, /<ignoredError sqref="C36:C41 P36:P39" numberStoredAsText="1"\/>/);
+    // 원래 범위는 밀리고, 본뜬 블록에도 같은 범위가 붙어요(2026-12-17 결정 3).
+    assert.match(xml, /<ignoredError sqref="C36:C41 P36:P39 C3:C8 P3:P6" numberStoredAsText="1"\/>/);
     assert.match(xml, /<dimension ref="B1:R120"\/>|<dimension ref="A1:R120"\/>/);
     assert.match(xml, /<cols>.*<col min="3" max="3" width="9" customWidth="1"\/>/, '열 너비는 그대로');
   });
@@ -185,7 +186,7 @@ describe('명부 엑셀 엔진', () => {
     const bytes = fakeBytes();
     const book = await wb.openWorkbook(bytes);
     const sheet = await wb.openSheet(book, SHEET);
-    wb.insertRows(sheet, 1, 33);
+    wb.insertRows(book, sheet, 1, 33);
     wb.copyRows(sheet, 34, 33, 1);
     wb.setCell(book, sheet, 'C3', '15:00', wb.textStyle(book, 3));
     const saved = await wb.saveWorkbook(book);
@@ -213,7 +214,8 @@ describe('명부 엑셀 엔진', () => {
       ['conditionalFormatting', withPart(parts, SHEET1, (x) => x.replace('<pageMargins', '<conditionalFormatting sqref="C3:C8"><cfRule type="containsBlanks" dxfId="0" priority="1"><formula>LEN(TRIM(C3))=0</formula></cfRule></conditionalFormatting><pageMargins'))],
       ['tableParts', withPart(parts, SHEET1, (x) => x.replace('</worksheet>', '<tableParts count="1"><tablePart r:id="rId8"/></tableParts></worksheet>'))],
       ['extLst', withPart(parts, SHEET1, (x) => x.replace('</worksheet>', '<extLst><ext uri="{X}"/></extLst></worksheet>'))],
-      ['reference:xl/workbook.xml', withPart(parts, 'xl/workbook.xml', (x) => x.replace('<calcPr', `<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">${SHEET}!$A$1:$R$99</definedName></definedNames><calcPr`))],
+      // 시트!범위 모양이 아닌 정의된 이름(수식)은 옮기는 법을 모릅니다. 인쇄 영역은 아래 시험처럼 옮깁니다.
+      ['reference:xl/workbook.xml', withPart(parts, 'xl/workbook.xml', (x) => x.replace('<calcPr', `<definedNames><definedName name="최근">OFFSET(${SHEET}!$C$3,0,0,6,1)</definedName></definedNames><calcPr`))],
       ['reference:xl/worksheets/sheet2.xml', withPart(parts, 'xl/worksheets/sheet2.xml', (x) => x.replace('<sheetData/>', `<sheetData><row r="1"><c r="A1"><f>'${SHEET}'!B1</f><v>1</v></c></row></sheetData>`))],
     ];
     for (const [kind, variant] of cases) assert.ok((await unknowns(variant)).includes(kind), kind);
@@ -227,6 +229,63 @@ describe('명부 엑셀 엔진', () => {
     assert.deepEqual(wb.readCell(book, sheet, 'D4').value, { kind: 'other' });
     wb.setCell(book, sheet, 'C4', '15:00');
     await assert.rejects(wb.saveWorkbook(book), isInvalid);
+  });
+
+  it('인쇄 영역처럼 시트!범위만으로 된 정의된 이름은 줄을 넣을 때 엑셀처럼 함께 옮겨요', async () => {
+    const names = '<definedNames>'
+      + `<definedName name="_xlnm.Print_Area" localSheetId="0">'${SHEET}'!$A$1:$R$33,${SHEET}!$A$67:$R$99</definedName>`
+      + `<definedName name="_xlnm.Print_Titles" localSheetId="0">${SHEET}!$1:$2,${SHEET}!$A:$B</definedName>`
+      + '<definedName name="다른시트">Sheet2!$A$1:$B$5</definedName>'
+      + '</definedNames>';
+    const parts = withPart(fakeRegisterParts(), 'xl/workbook.xml', (x) => x.replace('<calcPr', `${names}<calcPr`));
+    const bytes = storedZip(parts);
+    const book = await wb.openWorkbook(bytes);
+    const sheet = await wb.openSheet(book, SHEET);
+    assert.deepEqual(await wb.unknownParts(book, sheet), [], '옮길 수 있는 이름은 모르는 것이 아니에요');
+    wb.insertRows(book, sheet, 1, 33);
+    wb.copyRows(sheet, 34, 33, 1);
+    const saved = await wb.saveWorkbook(book);
+    const xml = readXlsx(saved).get('xl/workbook.xml');
+    assert.match(xml, new RegExp(`<definedName name="_xlnm.Print_Area" localSheetId="0">'${SHEET}'!\\$A\\$34:\\$R\\$66,${SHEET}!\\$A\\$100:\\$R\\$132</definedName>`));
+    assert.match(xml, new RegExp(`<definedName name="_xlnm.Print_Titles" localSheetId="0">${SHEET}!\\$34:\\$35,${SHEET}!\\$A:\\$B</definedName>`));
+    assert.match(xml, /<definedName name="다른시트">Sheet2!\$A\$1:\$B\$5<\/definedName>/, '다른 시트를 가리키는 이름은 그대로');
+    // 블록 안에 줄을 넣으면 범위가 늘어나요(엑셀과 같음).
+    const again = await wb.openWorkbook(saved);
+    const sheet2 = await wb.openSheet(again, SHEET);
+    wb.insertRows(again, sheet2, 40, 2);
+    assert.match(again.texts.get('xl/workbook.xml'), /\$A\$34:\$R\$68,/);
+    // 원래 파일에서 바뀌지 않은 이름은 다시 쓰지 않아요.
+    const untouched = await wb.openWorkbook(bytes);
+    const sheet3 = await wb.openSheet(untouched, SHEET);
+    wb.insertRows(untouched, sheet3, 200, 1);
+    assert.equal(untouched.changed.size, 0);
+  });
+
+  it('한 부의 칸 값만 한 줄 아래로 밀고, 다른 열과 칸 서식은 자리에 둬요', async () => {
+    const book = await wb.openWorkbook(fakeBytes());
+    const sheet = await wb.openSheet(book, SHEET);
+    const before = new Map(wb.listCells(book, sheet).map((c) => [c.ref, c]));
+    // 왼쪽 부(1~4열)의 5~8행(셋째~여섯째 학생)을 한 줄 밀어 5행을 비웁니다. 9행은 칸이 없는 빈 줄입니다.
+    wb.shiftValuesDown(sheet, 1, 4, 5, 8);
+    for (let r = 5; r <= 8; r++) {
+      for (let c = 1; c <= 4; c++) {
+        const ref = wb.cellRef(c, r);
+        assert.deepEqual(wb.readCell(book, sheet, wb.cellRef(c, r + 1)).value, before.get(ref).value, `${ref} 값이 아래로`);
+        assert.equal(wb.readCell(book, sheet, ref).style, before.get(ref).style, `${ref} 서식은 자리에`);
+      }
+    }
+    assert.deepEqual(wb.readCell(book, sheet, 'B5').value, { kind: 'empty' });
+    assert.equal(wb.readCell(book, sheet, 'B9').style, before.get('B8').style, '없던 칸은 원래 칸의 서식으로 만들어요');
+    assert.deepEqual(wb.readCell(book, sheet, 'N5').value, before.get('N5').value, '오른쪽 부는 그대로');
+    assert.throws(() => wb.shiftValuesDown(sheet, 1, 4, 3, 7), '밀려 들어갈 칸에 값이 있으면 멈춰요');
+    assert.throws(() => wb.shiftValuesDown(sheet, 5, 11, 1, 1), isInvalid, '병합(B1:K1)이 걸치면 쓰지 않아요');
+    const saved = await wb.saveWorkbook(book);
+    const again = await wb.openWorkbook(saved);
+    const sheet2 = await wb.openSheet(again, SHEET);
+    assert.deepEqual(wb.readCell(again, sheet2, 'B9').value, before.get('B8').value);
+    const xml = readXlsx(saved).get('xl/worksheets/sheet1.xml');
+    const rowTag = (r) => new RegExp(`<row r="${r}"([^>]*?)/?>`).exec(xml)[1];
+    assert.equal(rowTag(9), rowTag(8), '없던 줄은 밀려 온 줄의 높이로 만들어요');
   });
 
   it('같은 내용을 두 번 써도 칸, 공유 문자열, 스타일이 늘지 않아요', async () => {

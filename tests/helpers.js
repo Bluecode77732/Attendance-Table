@@ -325,7 +325,8 @@ const FAKE_REGISTER = {
 // 목적: 원장 명부와 같은 양식의 가짜 .xlsx를 이루는 부분(경로와 XML)을 만듭니다.
 // 이유: 실제 명부를 열지 않고(학생 이름이 들어 있음) 엑셀 엔진을 같은 모양의 파일로 시험해야 합니다. 시험마다 수식이나 그림을 끼워 넣을 수 있게 zip으로 묶기 전의 부분을 돌려줍니다.
 // 방법: 첫 시트에 33줄 간격의 날짜 블록 셋(최근 날짜가 맨 위)을 둡니다. 블록마다 제목 줄 B:K 병합과 mm"월" dd"일" 날짜, 둘째 줄 칸 제목, 왼쪽 1~4열과 오른쪽 13~18열 학생 줄, 채우기 색, 줄바꿈이 켜진 h:mm 서식의 글자 시각 칸을 넣습니다. 2·3번 시트는 비웁니다. [경로, XML] 목록을 돌려줍니다.
-function fakeRegisterParts() {
+// options(명부 규칙 시험용, 없으면 위 기본 명부): blockRows는 블록 간격, blocks는 위에서부터 { date, left: [[학년, 이름]], right: [[학년, 이름, 학교]], leftTimes, rightTimes }입니다. 시각은 학생 순서대로 글자(줄바꿈 가능), 숫자(엑셀 값), 없으면 빈칸입니다. 높이만 있는 빈 줄(블록 21번째 줄)은 블록 안에 자리가 있을 때만 넣습니다.
+function fakeRegisterParts(options = {}) {
   const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const PKG = 'http://schemas.openxmlformats.org/package/2006/relationships';
@@ -348,37 +349,56 @@ function fakeRegisterParts() {
   strings.push('<si><r><t>새솔</t></r><r><rPr><b/><sz val="11"/></rPr><t>중</t></r><rPh sb="0" eb="2"><t>セソル</t></rPh><phoneticPr fontId="0" type="noConversion"/></si>');
   const richSchool = strings.length - 1;
 
+  const blockRows = options.blockRows ?? FAKE_REGISTER.blockRows;
+  const blocks = options.blocks ?? FAKE_REGISTER.dates.map((date, b) => ({
+    date,
+    left: FAKE_REGISTER.left,
+    right: FAKE_REGISTER.right,
+    // 36586은 엑셀이 3-00을 2000년 3월로 바꿔 놓은 칸입니다.
+    leftTimes: [['15:00\n17:10', '14:50', 36586], ['15:05\n17:00'], []][b],
+    rightTimes: [['16:00\n18:00'], [], []][b],
+  }));
+  const tops = blocks.map((_, b) => 1 + b * blockRows);
+  const timeCell = (c, r, value) => {
+    if (value === undefined) return empty(c, r, 3);
+    return typeof value === 'number' ? `<c r="${col(c)}${r}" s="3"><v>${value}</v></c>` : text(c, r, 3, value);
+  };
+
   const rows = [];
-  FAKE_REGISTER.tops.forEach((top, b) => {
-    const title = [`<c r="B${top}" s="1"><v>${serial(FAKE_REGISTER.dates[b])}</v></c>`];
+  let lastRow = 1;
+  blocks.forEach((block, b) => {
+    const top = tops[b];
+    const title = [`<c r="B${top}" s="1"><v>${serial(block.date)}</v></c>`];
     for (let c = 3; c <= 11; c++) title.push(empty(c, top, 1));
     rows.push(`<row r="${top}" spans="1:18" ht="24" customHeight="1">${title.join('')}</row>`);
     const headers = [[1, '학년'], [2, '이름'], [3, '등하원\n시간'], [4, '숙제'], [13, '학년'], [14, '이름'], [15, '학교'], [16, '등원시간'], [17, '단어/문법숙제'], [18, '숙제']];
     rows.push(`<row r="${top + 1}" spans="1:18" ht="33" customHeight="1">${headers.map(([c, h]) => text(c, top + 1, 2, h)).join('')}</row>`);
-    for (let i = 0; i < FAKE_REGISTER.left.length; i++) {
+    const count = Math.max(block.left.length, block.right.length);
+    for (let i = 0; i < count; i++) {
       const r = top + 2 + i;
-      const [grade, name] = FAKE_REGISTER.left[i];
-      const cells = [text(1, r, 4, grade), text(2, r, i % 2 ? 5 : 4, name)];
-      if (b === 0 && i === 0) cells.push(text(3, r, 3, '15:00\n17:10'));
-      else if (b === 0 && i === 1) cells.push(text(3, r, 3, '14:50'));
-      else if (b === 0 && i === 2) cells.push(`<c r="C${r}" s="3"><v>36586</v></c>`); // 엑셀이 3-00을 2000년 3월로 바꿔 놓은 칸
-      else if (b === 1 && i === 0) cells.push(text(3, r, 3, '15:05\n17:00'));
-      else cells.push(empty(3, r, 3));
-      cells.push(b === 0 && i === 0 ? `<c r="D${r}" s="4" t="inlineStr"><is><t>O</t></is></c>` : empty(4, r, 4));
-      const right = FAKE_REGISTER.right[i];
+      const cells = [];
+      const left = block.left[i];
+      if (left) {
+        cells.push(text(1, r, 4, left[0]), text(2, r, i % 2 ? 5 : 4, left[1]), timeCell(3, r, block.leftTimes?.[i]));
+        cells.push(b === 0 && i === 0 ? `<c r="D${r}" s="4" t="inlineStr"><is><t>O</t></is></c>` : empty(4, r, 4));
+      }
+      const right = block.right[i];
       if (right) {
         cells.push(text(13, r, 4, right[0]), text(14, r, i % 2 ? 5 : 4, right[1]));
-        cells.push(b === 0 && i === 0 ? `<c r="O${r}" s="4" t="s"><v>${richSchool}</v></c>` : text(15, r, 4, right[2]));
-        cells.push(b === 0 && i === 0 ? text(16, r, 3, '16:00\n18:00') : empty(16, r, 3));
+        cells.push(b === 0 && i === 0 && right[2] === '새솔중' ? `<c r="O${r}" s="4" t="s"><v>${richSchool}</v></c>` : text(15, r, 4, right[2]));
+        cells.push(timeCell(16, r, block.rightTimes?.[i]));
         cells.push(empty(17, r, 4), empty(18, r, 4));
       }
       rows.push(`<row r="${r}" spans="1:18" ht="30" customHeight="1">${cells.join('')}</row>`);
+      lastRow = r;
     }
     // 칸은 없고 높이만 있는 줄입니다. 엑셀은 이런 줄을 닫는 태그 없이 쓰기도 합니다.
-    rows.push(`<row r="${top + 20}" ht="15" customHeight="1"/>`);
+    if (2 + count <= 20 && 20 < blockRows) {
+      rows.push(`<row r="${top + 20}" ht="15" customHeight="1"/>`);
+      lastRow = top + 20;
+    }
   });
-  const lastRow = FAKE_REGISTER.tops.at(-1) + 20;
-  const merges = FAKE_REGISTER.tops.map((top) => `<mergeCell ref="B${top}:K${top}"/>`).join('');
+  const merges = tops.map((top) => `<mergeCell ref="B${top}:K${top}"/>`).join('');
   const widths = [[1, 5], [2, 10], [3, 9], [4, 6], [13, 5], [14, 10], [15, 12], [16, 9], [17, 14], [18, 6]];
   const sheet1 = `${HEAD}<worksheet xmlns="${MAIN}" xmlns:r="${REL}">`
     + `<dimension ref="A1:R${lastRow}"/>`
@@ -386,7 +406,7 @@ function fakeRegisterParts() {
     + '<sheetFormatPr defaultRowHeight="16.5"/>'
     + `<cols>${widths.map(([c, w]) => `<col min="${c}" max="${c}" width="${w}" customWidth="1"/>`).join('')}</cols>`
     + `<sheetData>${rows.join('')}</sheetData>`
-    + `<mergeCells count="${FAKE_REGISTER.tops.length}">${merges}</mergeCells>`
+    + `<mergeCells count="${tops.length}">${merges}</mergeCells>`
     + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
     + '<ignoredErrors><ignoredError sqref="C3:C8 P3:P6" numberStoredAsText="1"/></ignoredErrors>'
     + '</worksheet>';

@@ -1,0 +1,399 @@
+// 목적: 학원 명부 규칙(lib/register.ts)을 가짜 명부로 시험합니다.
+// 사용처: `node --test "tests/*.test.js"`가 실행합니다. 서버는 띄우지 않습니다.
+// 근거: 명부 연동 4단계(ACADEMY-REGISTER §9)에서 규칙만 먼저 만들므로, 서버 경로가 아니라 함수를 직접 불러 시험합니다. 엔진은 tests/workbook.test.js가 따로 시험합니다.
+
+'use strict';
+
+const { describe, it, before } = require('node:test');
+const assert = require('node:assert/strict');
+const { storedZip, fakeRegisterParts, FAKE_REGISTER, readXlsx } = require('./helpers');
+
+let wb;
+let reg;
+
+before(async () => {
+  wb = await import('../lib/workbook.ts');
+  reg = await import('../lib/register.ts');
+});
+
+const SHEET = FAKE_REGISTER.sheet;
+const SHEET1 = 'xl/worksheets/sheet1.xml';
+const isInvalid = (e) => e?.kind === 'invalid';
+const at = (date, hh, mm) => {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(y, m - 1, d, hh, mm).getTime();
+};
+const visits = (...times) => {
+  const list = [];
+  for (let i = 0; i < times.length; i += 2) list.push({ in: times[i], out: times[i + 1] ?? null });
+  return list;
+};
+
+// 목적: 가짜 명부의 부분 목록에서 한 부분의 XML을 바꾼 새 목록을 만듭니다.
+// 이유: 제목을 바꾸거나 그림을 넣은 명부를 시험마다 따로 만들어야 합니다.
+// 방법: 이름이 같은 부분만 change(원래 XML)의 결과로 바꿉니다.
+function withPart(parts, name, change) {
+  return parts.map(([n, xml]) => [n, n === name ? change(xml) : xml]);
+}
+
+// 목적: 가짜 명부를 열고 양식을 찾습니다.
+// 이유: 거의 모든 시험이 같은 준비로 시작합니다.
+// 방법: 부분 목록을 zip으로 묶어 열고 findLayout을 부릅니다. 양식을 찾지 못하면 시험이 실패합니다.
+async function open(parts = fakeRegisterParts()) {
+  const book = await wb.openWorkbook(storedZip(parts));
+  const found = await reg.findLayout(book);
+  assert.ok(found.ok, found.message);
+  return { book, layout: found.layout, sheet: found.layout.sheet };
+}
+
+const text = (book, sheet, ref) => {
+  const v = wb.readCell(book, sheet, ref).value;
+  return v.kind === 'text' ? v.text : v.kind === 'empty' ? '' : v;
+};
+
+// 짝짓기 시험용 명부: 최근 블록에서 '라온'이 '새봄'으로 바뀌었고 '해솔'이 새로 들어왔습니다.
+// 같은 부(초등부)에 '나래(초3)', '나래(초5)'가 있고, '한별'은 양쪽 부에 있습니다.
+const OLD_LEFT = [['G1', '가온'], ['G3', '나래(초3)'], ['G3', '한별'], ['G5', '나래(초5)'], ['G5', '다솜'], ['G6', '라온']];
+const NEW_LEFT = [['G1', '가온'], ['G3', '나래(초3)'], ['G3', '한별'], ['G4', '해솔'], ['G5', '나래(초5)'], ['G5', '다솜'], ['G6', '새봄']];
+const RIGHT = [['M1', '바다', '새솔중'], ['M2', '한별', '새솔중'], ['H1', '사랑', '푸른고']];
+const matchParts = (left = NEW_LEFT) => fakeRegisterParts({
+  blocks: [
+    { date: '2026-12-16', left, right: RIGHT },
+    { date: '2026-12-15', left: OLD_LEFT, right: RIGHT },
+    { date: '2026-12-14', left: OLD_LEFT, right: RIGHT },
+  ],
+});
+const APP = [
+  { id: 1, name: '가온', leftOn: null },
+  { id: 2, name: '나래(초3)', leftOn: null },
+  { id: 3, name: '나래(초5)', leftOn: null },
+  { id: 4, name: '다솜', leftOn: null },
+  { id: 5, name: '라온', leftOn: null },
+  { id: 6, name: '한별(초)', leftOn: null },
+  { id: 7, name: '한별(중)', leftOn: null },
+  { id: 8, name: '바다', leftOn: null },
+  { id: 9, name: '사랑', leftOn: null },
+  { id: 10, name: '미리', leftOn: null }, // 명부에 한 번도 없던 재원생
+  { id: 11, name: '단비', leftOn: '2026-12-01' }, // 퇴원생
+];
+
+describe('명부 양식 찾기', () => {
+  it('날짜 제목 줄, 칸 제목 줄, 두 부와 고정 제목을 찾아요', async () => {
+    const { layout } = await open();
+    assert.deepEqual(layout.blocks.map((b) => [b.date, b.titleRow, b.headerRow, b.lastRow, b.dateCol]), [
+      ['2026-12-14', 1, 2, 33, 2], ['2026-12-11', 34, 35, 66, 2], ['2026-12-10', 67, 68, 87, 2],
+    ]);
+    assert.deepEqual(layout.blocks[0].sides, [
+      { kind: '초', nameCol: 2, gradeCol: 1, schoolCol: null, timeCol: 3, firstCol: 1, lastCol: 4 },
+      { kind: '중', nameCol: 14, gradeCol: 13, schoolCol: 15, timeCol: 16, firstCol: 13, lastCol: 18 },
+    ]);
+  });
+
+  it('다른 이름의 제목(성명, 출결 시간)도 알아보고, 시간이 든 제목 아래를 시각 칸으로 봐요', async () => {
+    const parts = withPart(fakeRegisterParts(), 'xl/sharedStrings.xml', (x) => x
+      .replace('<si><t>이름</t></si>', '<si><t>성명</t></si>')
+      .replace('<si><t>등원시간</t></si>', '<si><t>출결 시간</t></si>'));
+    const { layout } = await open(parts);
+    assert.equal(layout.blocks.length, 3);
+    assert.equal(layout.blocks[0].sides[1].timeCol, 16);
+  });
+
+  it('양식을 알아보지 못하거나 모르는 것이 든 시트는 이유를 돌려주고 쓰지 않아요', async () => {
+    const find = async (parts) => reg.findLayout(await wb.openWorkbook(storedZip(parts)));
+    const noTitle = await find(withPart(fakeRegisterParts(), 'xl/sharedStrings.xml', (x) => x.replace('<si><t>이름</t></si>', '<si><t>학생</t></si>')));
+    assert.equal(noTitle.ok, false);
+    assert.equal(noTitle.problem, 'layout');
+    const noDate = await find(withPart(fakeRegisterParts(), SHEET1, (x) => x.replace(/<c r="B34" s="1"><v>\d+<\/v><\/c>/, '<c r="B34" s="1"/>')));
+    assert.deepEqual([noDate.ok, noDate.problem], [false, 'layout']);
+    assert.match(noDate.message, /35행/);
+    const timesTwice = await find(withPart(fakeRegisterParts(), 'xl/sharedStrings.xml', (x) => x.replace('<si><t>숙제</t></si>', '<si><t>하원시간</t></si>')));
+    assert.deepEqual([timesTwice.ok, timesTwice.problem], [false, 'layout'], '한 부에 시각 칸이 둘이면 정할 수 없어요');
+    const drawing = await find(withPart(fakeRegisterParts(), SHEET1, (x) => x.replace('</worksheet>', '<drawing r:id="rId9"/></worksheet>')));
+    assert.deepEqual([drawing.ok, drawing.problem, drawing.parts], [false, 'unknown', ['drawing']]);
+    const formulaName = await find(withPart(fakeRegisterParts(), 'xl/workbook.xml', (x) => x.replace('<calcPr', `<definedNames><definedName name="최근">OFFSET(${SHEET}!$C$3,0,0,6,1)</definedName></definedNames><calcPr`)));
+    assert.deepEqual([formulaName.ok, formulaName.problem], [false, 'unknown']);
+  });
+});
+
+describe('새 날짜 블록', () => {
+  it('그날 블록을 맨 위에 가장 최근 블록을 본떠 만들고, 아래 줄과 병합을 밀어요', async () => {
+    const { book, layout, sheet } = await open();
+    const before = wb.listCells(book, sheet);
+    const next = reg.ensureBlock(book, layout, '2026-12-17');
+    assert.deepEqual(next.blocks.map((b) => [b.date, b.titleRow]), [['2026-12-17', 1], ['2026-12-14', 34], ['2026-12-11', 67], ['2026-12-10', 100]]);
+    assert.deepEqual(wb.mergedRanges(sheet), ['B1:K1', 'B34:K34', 'B67:K67', 'B100:K100']);
+    // 원래 칸은 모두 33줄 아래에 그대로 있어요.
+    for (const cell of before) {
+      const moved = wb.readCell(book, sheet, wb.cellRef(cell.col, cell.row + 33));
+      assert.deepEqual([moved.style, moved.value], [cell.style, cell.value], cell.ref);
+    }
+    assert.deepEqual(wb.readCell(book, sheet, 'B1').value, { kind: 'number', value: reg.excelSerial('2026-12-17') });
+    assert.equal(wb.readCell(book, sheet, 'B1').style, 1, '날짜 서식은 그대로');
+    // 이름, 학년, 학교는 남고 시각과 숙제는 비어요. 시각 칸은 텍스트 서식이에요.
+    const timeStyle = wb.textStyle(book, 3);
+    for (let r = 3; r <= 8; r++) {
+      assert.equal(text(book, sheet, `B${r}`), FAKE_REGISTER.left[r - 3][1]);
+      assert.equal(text(book, sheet, `A${r}`), FAKE_REGISTER.left[r - 3][0]);
+      assert.deepEqual(wb.readCell(book, sheet, `C${r}`), { ref: `C${r}`, row: r, col: 3, style: timeStyle, value: { kind: 'empty' } });
+      assert.deepEqual(wb.readCell(book, sheet, `D${r}`).value, { kind: 'empty' });
+    }
+    for (let r = 3; r <= 6; r++) {
+      assert.equal(text(book, sheet, `N${r}`), FAKE_REGISTER.right[r - 3][1]);
+      assert.equal(text(book, sheet, `O${r}`), FAKE_REGISTER.right[r - 3][2], '학교는 남아요(서식 섞인 글자 포함)');
+      assert.equal(wb.readCell(book, sheet, `P${r}`).style, timeStyle);
+      assert.deepEqual(wb.readCell(book, sheet, `P${r}`).value, { kind: 'empty' });
+    }
+    assert.equal(text(book, sheet, 'P2'), '등하원\n시간', '중고등부 제목을 바꿔요(결정 10)');
+    assert.equal(text(book, sheet, 'C2'), '등하원\n시간');
+    assert.equal(text(book, sheet, 'P35'), '등원시간', '옛 블록 제목은 그대로');
+    assert.equal(text(book, sheet, 'C36'), '15:00\n17:10', '옛 블록 시각은 그대로');
+    // 이미 있으면 다시 만들지 않아요.
+    const rowsBefore = sheet.rows.length;
+    assert.equal(reg.ensureBlock(book, next, '2026-12-17'), next);
+    assert.equal(sheet.rows.length, rowsBefore);
+
+    const saved = await wb.saveWorkbook(book);
+    const xml = readXlsx(saved).get(SHEET1);
+    const rowTag = (r) => new RegExp(`<row r="${r}"([^>]*?)/?>`).exec(xml)[1];
+    for (const r of [1, 2, 3, 21]) assert.equal(rowTag(r), rowTag(r + 33), `${r}행 높이`);
+    assert.match(xml, /<ignoredError sqref="C36:C41 P36:P39 C3:C8 P3:P6"/, '새 블록에도 오류 무시 범위(2026-12-17 결정 3)');
+  });
+
+  it('지난 날짜 블록은 날짜 순서 자리에, 가장 이른 날짜는 맨 아래에 넣어요', async () => {
+    const { book, layout } = await open();
+    const mid = reg.ensureBlock(book, layout, '2026-12-12');
+    assert.deepEqual(mid.blocks.map((b) => [b.date, b.titleRow]), [['2026-12-14', 1], ['2026-12-12', 34], ['2026-12-11', 67], ['2026-12-10', 100]]);
+    assert.equal(text(book, mid.sheet, 'B36'), FAKE_REGISTER.left[0][1], '가장 최근 블록(12-14)을 본떠요');
+    assert.deepEqual(wb.readCell(book, mid.sheet, 'C36').value, { kind: 'empty' });
+    assert.equal(text(book, mid.sheet, 'C69'), '15:05\n17:00', '밀린 12-11 블록의 시각은 그대로');
+    const low = reg.ensureBlock(book, mid, '2026-12-01');
+    assert.deepEqual(low.blocks.at(-1), { ...low.blocks.at(-1), date: '2026-12-01', titleRow: 121, headerRow: 122 });
+    assert.equal(low.blocks.at(-2).lastRow, 120);
+  });
+
+  it('인쇄 영역이 있으면 엑셀처럼 함께 밀어요', async () => {
+    const parts = withPart(fakeRegisterParts(), 'xl/workbook.xml', (x) => x.replace('<calcPr', `<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">${SHEET}!$A$1:$R$33</definedName></definedNames><calcPr`));
+    const { book, layout } = await open(parts);
+    reg.ensureBlock(book, layout, '2026-12-17');
+    const saved = await wb.saveWorkbook(book);
+    assert.match(readXlsx(saved).get('xl/workbook.xml'), new RegExp(`${SHEET}!\\$A\\$34:\\$R\\$66<`));
+  });
+});
+
+describe('짝짓기와 새 학생', () => {
+  it('이름으로 짝짓고, (초)/(중)으로 부를 고르고, 같은 부의 같은 이름은 학년 표시로 가려요', async () => {
+    const { book, layout } = await open(matchParts());
+    const block = layout.blocks[0];
+    const match = reg.matchBlock(book, layout.sheet, block, APP);
+    const rowOf = (id) => [match.rows.get(id).side, match.rows.get(id).row];
+    assert.deepEqual(rowOf(1), ['초', 3]);
+    assert.deepEqual(rowOf(2), ['초', 4]);
+    assert.deepEqual(rowOf(3), ['초', 7]);
+    assert.deepEqual(rowOf(6), ['초', 5]);
+    assert.deepEqual(rowOf(7), ['중', 4]);
+    assert.deepEqual(rowOf(9), ['중', 5]);
+    assert.deepEqual(match.missing, [5, 10], '퇴원생은 빼요');
+    assert.deepEqual(match.extra.map((r) => r.name), ['해솔', '새봄']);
+    assert.deepEqual(match.problems, []);
+    assert.equal(reg.timeRef(block, match.rows.get(7)), 'P4');
+  });
+
+  it('명부에만 있는 학생과, 같은 부·학년에서 사라진 학생을 이름 잇기 후보로 알려요', async () => {
+    const { book, layout } = await open(matchParts());
+    const check = reg.rosterCheck(book, layout, APP);
+    assert.deepEqual(check.newStudents, [
+      { side: '초', grade: 'G4', name: '해솔', row: 6, links: [] },
+      { side: '초', grade: 'G6', name: '새봄', row: 9, links: [5] },
+    ]);
+    assert.deepEqual(check.unplaced, [5, 10]);
+  });
+
+  it('같은 부에 같은 이름이 있거나, 학년 표시가 학년 칸과 다르거나, 부를 고를 수 없으면 알려요', async () => {
+    const left = [['G1', '가온'], ['G2', '가온'], ['G3', '한별'], ['G4', '나래(초3)'], ['G5', '나래(초5)']];
+    const { book, layout } = await open(matchParts(left));
+    const app = [{ id: 1, name: '가온', leftOn: null }, { id: 2, name: '나래(초3)', leftOn: null }, { id: 3, name: '한별', leftOn: null }];
+    const match = reg.matchBlock(book, layout.sheet, layout.blocks[0], app);
+    assert.equal(match.rows.size, 0);
+    assert.deepEqual(match.problems, [
+      { reason: 'duplicate', row: 3, id: null },
+      { reason: 'duplicate', row: 4, id: null },
+      { reason: 'grade', row: 6, id: null },
+      { reason: 'duplicate', row: null, id: 3 }, // 한별이 양쪽 부에 있는데 앱 이름에 (초)/(중)이 없음
+    ]);
+    assert.deepEqual(match.missing, []);
+    assert.deepEqual(match.extra.map((r) => r.name), ['나래(초5)', '바다', '사랑'], '다른 부의 같은 줄 번호는 상관없어요');
+    // 앱 학생 둘이 명부 한 줄에 맞으면 어느 쪽도 짝짓지 않고 알려요.
+    const twice = reg.matchBlock(book, layout.sheet, layout.blocks[0], [{ id: 4, name: '바다', leftOn: null }, { id: 5, name: '바다(중)', leftOn: null }]);
+    assert.equal(twice.rows.size, 0);
+    assert.deepEqual(twice.problems.filter((p) => p.id !== null), [{ reason: 'duplicate', row: 3, id: 4 }, { reason: 'duplicate', row: 3, id: 5 }]);
+    assert.ok(!twice.extra.some((r) => r.name === '바다'));
+  });
+});
+
+describe('학년 순서 자리', () => {
+  it('고른 부의 학년 순서 자리에 넣고, 그 부의 칸만 한 줄씩 밀어요', async () => {
+    const { book, layout, sheet } = await open();
+    const student = { id: 50, name: '도담(초)', leftOn: null };
+    const next = reg.placeStudent(book, layout, '2026-12-14', student, '초', 'G4');
+    // 왼쪽 부: G1 G1 G3 [G4 도담] G5 G6 M2
+    assert.deepEqual([3, 4, 5, 6, 7, 8, 9].map((r) => text(book, sheet, `B${r}`)), ['가온', '나래', '한별(초)', '도담', '다솜', '라온', '마루']);
+    assert.equal(text(book, sheet, 'A6'), 'G4');
+    assert.deepEqual(wb.readCell(book, sheet, 'C6').value, { kind: 'empty' });
+    assert.equal(wb.readCell(book, sheet, 'C6').style, wb.textStyle(book, 3));
+    assert.equal(wb.readCell(book, sheet, 'C5').value.value, 36586, '앞 줄의 엑셀 날짜 칸은 그대로');
+    assert.equal(wb.readCell(book, sheet, 'B6').style, 5, '줄 서식은 자리에 남아요');
+    assert.deepEqual([3, 4, 5, 6].map((r) => text(book, sheet, `N${r}`)), FAKE_REGISTER.right.map((r) => r[1]), '오른쪽 부는 그대로');
+    assert.equal(next.blocks[1].titleRow, 34, '빈 줄이 있으면 블록은 그대로');
+    // 다시 넣어도 바뀌지 않아요.
+    assert.equal(reg.placeStudent(book, next, '2026-12-14', student, '초', 'G4'), next);
+    assert.throws(() => reg.placeStudent(book, next, '2026-12-14', { id: 51, name: '이슬', leftOn: null }, '초', '4학년'), isInvalid);
+  });
+
+  it('학생이 블록 줄보다 많은 부는 마지막 학생 줄을 본떠 블록을 길게 만들어요', async () => {
+    const right = [['M1', '바다', '새솔중'], ['M1', '보라', '새솔중'], ['M2', '사랑', '새솔중'], ['M3', '아라', '푸른중'], ['H1', '여름', '푸른고'], ['H2', '우리', '푸른고']];
+    const left = [['G1', '가온'], ['G3', '나래'], ['G5', '다솜']];
+    const parts = fakeRegisterParts({ blockRows: 8, blocks: [{ date: '2026-12-16', left, right, rightTimes: ['15:00'] }, { date: '2026-12-15', left, right }] });
+    const { book, layout, sheet } = await open(parts);
+    assert.deepEqual(layout.blocks.map((b) => [b.titleRow, b.lastRow]), [[1, 8], [9, 16]], '오른쪽 부가 블록 끝까지 차 있어요');
+    const next = reg.placeStudent(book, layout, '2026-12-16', { id: 60, name: '새싹', leftOn: null }, '중', 'M2');
+    assert.deepEqual(next.blocks.map((b) => [b.titleRow, b.lastRow]), [[1, 9], [10, 17]]);
+    assert.deepEqual([3, 4, 5, 6, 7, 8, 9].map((r) => text(book, sheet, `N${r}`)), ['바다', '보라', '사랑', '새싹', '아라', '여름', '우리']);
+    assert.deepEqual([3, 4, 5, 6, 7, 8, 9].map((r) => text(book, sheet, `O${r}`)), ['새솔중', '새솔중', '새솔중', '', '푸른중', '푸른고', '푸른고']);
+    assert.equal(text(book, sheet, 'P3'), '15:00');
+    assert.deepEqual([3, 4, 5, 9].map((r) => text(book, sheet, `B${r}`)), ['가온', '나래', '다솜', ''], '왼쪽 부는 그대로');
+    assert.deepEqual(wb.mergedRanges(sheet), ['B1:K1', 'B10:K10']);
+    const saved = await wb.saveWorkbook(book);
+    const xml = readXlsx(saved).get(SHEET1);
+    const rowTag = (r) => new RegExp(`<row r="${r}"([^>]*?)/?>`).exec(xml)[1];
+    assert.equal(rowTag(9), rowTag(8), '늘린 줄은 마지막 학생 줄과 같은 높이');
+    assert.equal(wb.readCell(book, sheet, 'N9').style, wb.readCell(book, sheet, 'N8').style);
+  });
+});
+
+describe('시각 칸 읽기', () => {
+  const DAY = '2026-12-16';
+  const read = (value, date, now) => reg.readTimes(value, date, now);
+  const t = (s) => ({ kind: 'text', text: s });
+  const n = (v) => ({ kind: 'number', value: v });
+
+  it('1~9시는 오후로 읽고, 그 오후가 아직 오지 않았으면 오전으로 읽어요', () => {
+    assert.deepEqual(read(t('3:00'), DAY, at(DAY, 14, 0)), { ok: true, times: ['03:00'], canonical: false });
+    assert.deepEqual(read(t('3:00'), DAY, at(DAY, 16, 0)), { ok: true, times: ['15:00'], canonical: false });
+    assert.deepEqual(read(t('3:00'), '2026-12-15', at(DAY, 9, 0)), { ok: true, times: ['15:00'], canonical: false }, '지난 날은 오후');
+    assert.deepEqual(read(t('3-30\n5:10'), DAY, at(DAY, 18, 0)), { ok: true, times: ['15:30', '17:10'], canonical: false });
+    assert.deepEqual(read(t('10:10\n11:11'), DAY, at(DAY, 18, 0)), { ok: true, times: ['10:10', '11:11'], canonical: true }, '10시부터는 그대로');
+    assert.deepEqual(read(t('15:00\n17:10'), DAY, at(DAY, 18, 0)), { ok: true, times: ['15:00', '17:10'], canonical: true });
+    assert.deepEqual(read({ kind: 'empty' }, DAY, at(DAY, 18, 0)), { ok: true, times: [], canonical: true });
+  });
+
+  it('엑셀이 날짜나 시각 숫자로 바꿔 놓은 칸을 원래 친 시각으로 읽어요(2026-12-17 결정 2)', () => {
+    const now = at(DAY, 20, 0);
+    const one = (v) => read(n(v), DAY, now);
+    assert.deepEqual(one(36586), { ok: true, times: ['15:00'], canonical: false }, '3-00 → 2000-03-01');
+    assert.deepEqual(one(46082).times, ['15:01'], '3-01 → 올해 3월 1일');
+    assert.deepEqual(one(46096).times, ['15:15'], '3-15 → 올해 3월 15일');
+    assert.deepEqual(one(11749).times, ['15:32'], '3-32 → 1932-03-01');
+    assert.deepEqual(one(16497).times, ['15:45'], '3-45 → 1945-03-01');
+    assert.deepEqual(one(36861).times, ['12:00'], '12-00 → 2000-12-01');
+    assert.deepEqual(one(0.625).times, ['15:00'], '15:00');
+    assert.deepEqual(one(0.125).times, ['15:00'], '3:00');
+  });
+
+  it('시각으로 읽을 수 없는 값을 가려내요', () => {
+    const now = at(DAY, 20, 0);
+    for (const value of [t('결석'), t('25:00'), t('17:00\n15:00'), n(1.5), n(3), n(36587), { kind: 'other' }, t(Array(21).fill('15:00').join('\n'))]) {
+      assert.deepEqual(read(value, DAY, now), { ok: false }, JSON.stringify(value));
+    }
+  });
+});
+
+describe('칸별 비교', () => {
+  const C = (...times) => ({ ok: true, times, canonical: true });
+  const plan = (b, c, d) => reg.planCell(b, c, d);
+
+  it('명부 칸(C), 기준값(B), data.json 방문(D)으로 할 일을 정해요', () => {
+    assert.deepEqual(plan(visits('15:00'), C('15:00', '17:10'), visits('15:00', '17:10')), { action: 'keep' });
+    assert.deepEqual(plan(null, { ...C('15:00'), canonical: false }, visits('15:00')), { action: 'write', visits: visits('15:00'), adopt: false }, '모양만 다르면 앱 모양으로 다시 써요');
+    assert.deepEqual(plan(visits('15:00'), C('15:00'), visits('15:00', '17:10')), { action: 'write', visits: visits('15:00', '17:10'), adopt: false }, 'C = B');
+    assert.deepEqual(plan([], C(), visits('15:00')), { action: 'write', visits: visits('15:00'), adopt: false }, '빈칸');
+    assert.deepEqual(plan(null, C('15:00'), visits('15:00', '17:10')), { action: 'write', visits: visits('15:00', '17:10'), adopt: false }, '기준값을 모르고 C가 D의 앞부분');
+    // 기록 화면에서 교사가 고친 시각: 원장이 칸을 그대로 두었으면 교사 값을 써요.
+    assert.deepEqual(plan(visits('15:00', '17:00'), C('15:00', '17:00'), visits('15:00', '16:30')), { action: 'write', visits: visits('15:00', '16:30'), adopt: false });
+  });
+
+  it('원장이 고친 칸은 가져오고, 그 뒤에 생긴 앱 기록만 붙여요', () => {
+    assert.deepEqual(plan(null, C('14:50'), visits('15:00')), { action: 'write', visits: visits('14:50'), adopt: true }, '첨부한 날');
+    assert.deepEqual(plan(visits('15:00'), C('14:50'), visits('15:00', '17:10')), { action: 'write', visits: visits('14:50', '17:10'), adopt: true });
+    assert.deepEqual(plan(visits('15:00', '17:00'), C('15:00', '17:20'), visits('15:00', '17:00', '18:00')), { action: 'write', visits: visits('15:00', '17:20', '18:00'), adopt: true });
+    assert.deepEqual(plan(visits('15:00'), C('14:50'), visits('15:00')), { action: 'write', visits: visits('14:50'), adopt: true }, '붙일 것이 없으면 C 그대로');
+  });
+
+  it('둘이 모두 고쳤거나 붙이면 차례가 어긋나는 칸은 쓰지 않고 알려요', () => {
+    assert.deepEqual(plan(visits('15:00'), { ok: false }, visits('15:00')), { action: 'check', reason: 'unreadable' });
+    assert.deepEqual(plan(visits('15:00'), C('14:50'), visits('15:05', '17:10')), { action: 'check', reason: 'conflict' }, '교사와 원장이 둘 다 고침');
+    assert.deepEqual(plan(visits('15:00'), C('14:50', '16:00'), visits('15:00', '17:10')), { action: 'check', reason: 'conflict' }, '등원·하원 차례가 어긋남');
+    assert.deepEqual(plan(visits('15:00'), C('18:00'), visits('15:00', '17:10')), { action: 'check', reason: 'conflict' }, '시간 순서가 어긋남');
+  });
+});
+
+describe('명부 쓰기 한 번', () => {
+  it('원장이 고친 칸, 읽을 수 없는 칸, 엑셀 날짜 칸을 비교해 쓰고, 다시 써도 중복되지 않아요', async () => {
+    const DATE = FAKE_REGISTER.dates[0];
+    const now = at('2026-12-16', 10, 0);
+    const parts = fakeRegisterParts({
+      blocks: FAKE_REGISTER.dates.map((date, b) => ({
+        date,
+        left: FAKE_REGISTER.left,
+        right: FAKE_REGISTER.right,
+        leftTimes: b === 0 ? ['15:00\n17:10', '14:50', 36586, '결석'] : [],
+      })),
+    });
+    const app = FAKE_REGISTER.left.map(([, name], i) => ({ id: i + 1, name, leftOn: null }));
+    const current = { 1: visits('15:00', '17:10'), 2: visits('14:50', '16:00'), 3: [], 4: visits('15:10') };
+
+    // 목적: 첨부한 날(기준값 모름)의 쓰기 한 번을 흉내 냅니다.
+    // 이유: 5단계가 할 순서(양식 찾기 → 블록 → 짝짓기 → 칸 읽기 → 비교 → 쓰기)대로 규칙이 맞물리는지 봐야 합니다.
+    // 방법: 학생마다 칸을 읽어 planCell의 결과대로 쓰고, data.json에 가져올 방문과 알릴 칸을 모읍니다.
+    const writeOnce = async (bytes) => {
+      const book = await wb.openWorkbook(bytes);
+      const found = await reg.findLayout(book);
+      const layout = reg.ensureBlock(book, found.layout, DATE);
+      const block = reg.blockOf(layout, DATE);
+      const match = reg.matchBlock(book, layout.sheet, block, app);
+      const result = { adopt: {}, check: {}, writes: 0 };
+      for (const id of [1, 2, 3, 4]) {
+        const ref = reg.timeRef(block, match.rows.get(id));
+        const cell = reg.readTimes(wb.readCell(book, layout.sheet, ref).value, DATE, now);
+        const p = reg.planCell(null, cell, current[id]);
+        if (p.action === 'check') result.check[id] = p.reason;
+        if (p.action === 'write') {
+          reg.writeVisits(book, layout.sheet, ref, p.visits);
+          result.writes += 1;
+          if (p.adopt) {
+            result.adopt[id] = p.visits;
+            current[id] = p.visits;
+          }
+        }
+      }
+      return { result, saved: await wb.saveWorkbook(book) };
+    };
+
+    const first = await writeOnce(storedZip(parts));
+    assert.deepEqual(first.result, { adopt: { 3: visits('15:00') }, check: { 4: 'unreadable' }, writes: 2 });
+    const book = await wb.openWorkbook(first.saved);
+    const sheet = await wb.openSheet(book, SHEET);
+    assert.equal(text(book, sheet, 'C3'), '15:00\n17:10');
+    assert.equal(text(book, sheet, 'C4'), '14:50\n16:00');
+    assert.equal(text(book, sheet, 'C5'), '15:00', '엑셀 날짜 칸이 텍스트 시각이 돼요');
+    assert.equal(text(book, sheet, 'C6'), '결석', '읽을 수 없는 칸은 그대로');
+    assert.equal(wb.readCell(book, sheet, 'C5').style, wb.readCell(book, sheet, 'C4').style, '텍스트 서식');
+
+    // 같은 기록으로 다시 쓰면 바꿀 칸이 없고, 파일 내용도 같아요.
+    const second = await writeOnce(first.saved);
+    assert.deepEqual(second.result, { adopt: {}, check: { 4: 'unreadable' }, writes: 0 });
+    const [a, b] = [readXlsx(first.saved), readXlsx(second.saved)];
+    for (const part of [SHEET1, 'xl/sharedStrings.xml', 'xl/styles.xml']) assert.equal(b.get(part), a.get(part), part);
+    assert.equal(a.get(SHEET1).match(/<c r="C4"/g).length, 1);
+    assert.equal(a.get('xl/sharedStrings.xml').match(/<t>14:50\n16:00<\/t>/g).length, 1);
+  });
+});
