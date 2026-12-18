@@ -234,7 +234,7 @@ function clearTimer(which: 'idle' | 'retry'): void {
 }
 
 // 목적: 쓰기가 실패한 이유와 처음 실패한 시각을 남깁니다. 엑셀이 잡고 있으면 1분 뒤 다시 씁니다.
-// 이유: 현황판이 무엇을 고치면 되는지 알려야 하고(2026-12-17 질문 2), 엑셀을 닫으면 곧 써져야 합니다(결정 16). 몇 번까지 할지는 미정(§7)이라 한도 없이 다시 씁니다.
+// 이유: 현황판이 무엇을 고치면 되는지 알려야 하고(2026-12-17 질문 2), 엑셀을 닫으면 곧 써져야 합니다(결정 16). 횟수에 한도를 두지 않기로 했습니다(2026-12-19 결정).
 // 방법: 처음 실패한 시각은 성공할 때까지 그대로 두고 이유만 바꿉니다. locked면 retryTimer를 겁니다. 다른 이유는 다음 기록 변경이나 시작 때 다시 씁니다.
 function fail(reason: RegisterReason): void {
   status.failure = { since: status.failure?.since ?? localTime(Date.now()), reason };
