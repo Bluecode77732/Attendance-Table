@@ -398,8 +398,11 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.75); }
   font-weight: 700;
   word-break: keep-all;
   pointer-events: auto;
-  animation: notice-up 0.25s ease-out;
+  /* 0.7초 동안 서서히 뜨고 사라집니다. board.js의 NOTICE_FADE_MS와 같아야 합니다(2026-12-18 개발자 요청) */
+  animation: notice-in 0.7s ease-out;
+  transition: opacity 0.7s ease-in;
 }
+.notice.leaving { opacity: 0; pointer-events: none; }
 .notice-body { display: flex; align-items: flex-start; gap: 0.6rem; align-self: stretch; }
 .notice p { margin: 0; }
 .notice-buttons { display: flex; gap: 0.4rem; }
@@ -415,7 +418,7 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.75); }
   color: #fff;
   font-weight: 800;
 }
-@keyframes notice-up { from { transform: translateY(calc(100% + 1.2rem)); } to { transform: none; } }
+@keyframes notice-in { from { opacity: 0; } to { opacity: 1; } }
 
 @keyframes from-right { from { opacity: 0; transform: translateX(48px); } to { opacity: 1; transform: none; } }
 @keyframes from-left { from { opacity: 0; transform: translateX(-48px); } to { opacity: 1; transform: none; } }

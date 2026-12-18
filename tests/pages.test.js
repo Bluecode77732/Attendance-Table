@@ -973,9 +973,14 @@ describe('화면 — 60명', { skip: BROWSER ? false : 'Chrome이나 Edge가 없
     assert.ok(shown[0].bottom <= shown[1].top, '먼저 뜬 팝업이 위로 밀려 올라가요');
     assert.equal(shown[0].width, shown[1].width, '팝업은 모두 같은 너비예요');
 
+    const fade = await board.evaluate(`(() => { const s = getComputedStyle(document.querySelectorAll('#notices .notice')[1]); return { name: s.animationName, duration: s.animationDuration, transition: s.transitionDuration }; })()`);
+    assert.deepEqual(fade, { name: 'notice-in', duration: '0.7s', transition: '0.7s' }, '0.7초 동안 서서히 뜨고 사라져요');
     await board.evaluate(`document.querySelectorAll('#notices .notice')[1].querySelector('button').click()`);
+    assert.equal((await notices()).length, 2, '닫기를 눌러도 0.7초 동안 서서히 사라져요');
+    assert.equal(await board.evaluate(`document.querySelectorAll('#notices .notice')[1].classList.contains('leaving')`), true);
+    await wait(900);
     assert.equal((await notices()).length, 1, '닫기를 누른 팝업만 사라져요');
-    await wait(Math.max(0, firstShown + 15_500 - Date.now()));
+    await wait(Math.max(0, firstShown + 16_300 - Date.now()));
     assert.equal((await notices()).length, 0, '15초 뒤 저절로 사라져요');
   });
 

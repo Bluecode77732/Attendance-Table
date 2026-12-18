@@ -8,6 +8,7 @@ const ACADEMY_NAME_MAX = 15;
 const POLL_MS = 2000;
 const PASTE_BYTES_MAX = 63_000; // 서버의 요청 크기 한도(64KB) 안에 들어가게 미리 막습니다
 const NOTICE_MS = 15_000; // 오른쪽 아래 알림 팝업은 쌓였든 혼자든 15초 뒤 사라집니다(2026-12-16 개발자 답)
+const NOTICE_FADE_MS = 700; // 알림 팝업이 서서히 뜨고 사라지는 시간. board.css의 .notice 0.7s와 같아야 합니다(2026-12-18 개발자 요청)
 const MAX_VISITS = 10; // 서버의 하루 방문 한도(MAX_VISITS_PER_DAY)와 같습니다
 const TODAY_CHANGED = '수정 도중 학생이 출결을 한 관계로, 수정하는 창을 닫고 다시 열어 수정해 주세요.'; // 2026-12-17 개발자가 정한 문구
 const NOTICE_NAMES_MAX = 3; // 알림 팝업에 이름을 이만큼까지 적고 나머지는 "외 n명"으로 줄입니다
@@ -139,7 +140,7 @@ function hideToast() {
 
 // 목적: 현황판 오른쪽 맨 아래에 닫기 버튼이 있는 알림 팝업을 띄웁니다.
 // 이유: 아래 가운데 토스트는 하나만 보이고 저장 실패나 연결 끊김이 덮어씁니다. 다시 붙여넣기의 "시트에 없는 학생" 안내처럼 교사가 읽고 손써야 하는 알림은 따로 쌓여야 합니다. 명부 연동의 밀린 쓰기 안내도 같은 크기의 이 팝업을 씁니다(2026-12-16 개발자 답).
-// 방법: 상자를 목록 끝에 붙여 먼저 뜬 팝업이 위로 밀려 올라가게 합니다. 닫기를 누르거나 NOTICE_MS(15초)가 지나면 그 상자만 지웁니다. 글은 textContent로 넣습니다. kind가 'ok'면 초록 원형 체크를 앞에 붙이고(결정 16의 성공 팝업), action이 있으면 닫기 앞에 그 버튼을 둡니다. 그 버튼을 누르면 팝업을 닫고 onClick을 부릅니다.
+// 방법: 상자를 목록 끝에 붙여 먼저 뜬 팝업이 위로 밀려 올라가게 합니다. 뜰 때와 사라질 때 NOTICE_FADE_MS(0.7초) 동안 서서히 나타나고 흐려집니다(뜰 때는 CSS 애니메이션, 사라질 때는 leaving 클래스의 전환). 닫기를 누르거나 NOTICE_MS(15초)가 지나면 그 상자만 흐려지기 시작하고, NOTICE_FADE_MS 뒤 지웁니다. 지우기는 transitionend가 아니라 타이머로 해서, 움직임 줄이기 설정으로 전환이 꺼져도 지워집니다. 글은 textContent로 넣습니다. kind가 'ok'면 초록 원형 체크를 앞에 붙이고(결정 16의 성공 팝업), action이 있으면 닫기 앞에 그 버튼을 둡니다. 그 버튼을 누르면 팝업을 닫고 onClick을 부릅니다.
 function showNotice(text, { kind = '', action = null } = {}) {
   const box = document.createElement('div');
   box.className = kind ? `notice ${kind}` : 'notice';
@@ -157,11 +158,13 @@ function showNotice(text, { kind = '', action = null } = {}) {
   body.append(message);
   const buttons = document.createElement('div');
   buttons.className = 'notice-buttons';
-  const timer = setTimeout(() => box.remove(), NOTICE_MS);
   const dismiss = () => {
+    if (box.classList.contains('leaving')) return;
     clearTimeout(timer);
-    box.remove();
+    box.classList.add('leaving');
+    setTimeout(() => box.remove(), NOTICE_FADE_MS);
   };
+  const timer = setTimeout(dismiss, NOTICE_MS);
   if (action) {
     const go = document.createElement('button');
     go.className = 'btn';
