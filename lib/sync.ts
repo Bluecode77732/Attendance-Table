@@ -11,7 +11,7 @@ import {
 } from './config.ts';
 import { DomainError } from './errors.ts';
 import {
-  blockOf, ensureBlock, findLayout, matchBlock, placeStudent, planCell, readTimes, rosterCheck, timeRef, writeVisits,
+  blockOf, ensureBlock, findLayout, gradeInStyle, matchBlock, placeStudent, planCell, readTimes, rosterCheck, sideRows, timeRef, timesToVisits, writeVisits,
   type RegisterLayout, type SideKind,
 } from './register.ts';
 import { getDb, persist } from './store.ts';
@@ -36,6 +36,7 @@ let again = false; // 쓰는 동안 들어온 요청. 끝나면 한 번 더 씁�
 let idleTimer: NodeJS.Timeout | null = null; // 마지막 기록 변경 뒤 REGISTER_IDLE_MS
 let retryTimer: NodeJS.Timeout | null = null; // 엑셀이 잡고 있을 때 REGISTER_RETRY_MS 뒤 다시
 const placements = new Map<number, { side: SideKind; grade: string }>(); // 현황판에서 고른 부와 학년. 쓰고 나면 지웁니다
+let rosterDue = false; // 밀린 칸이 없어도 명부를 한 번 읽어 새 학생과 줄 없는 학생을 다시 셀 때(첨부한 뒤, 시작할 때)
 
 // 목적: 비어 있는 알림 상태를 만듭니다.
 // 이유: 처음 시작할 때와 명부를 새로 첨부할 때 이전 파일의 알림을 지웁니다.
@@ -46,20 +47,56 @@ function emptyStatus(): RegisterStatus {
 
 // 목적: 명부 쓰기의 지금 상태를 돌려줍니다.
 // 이유: 현황판(teacherState.register)이 밀린 쓰기, 확인할 칸, 새 학생을 보여 줍니다.
-// 방법: 메모리의 상태를 필드별로 복사합니다. 경로와 학생 이름(새 학생 제외)은 담지 않습니다.
+// 방법: 메모리의 상태를 필드별로 복사합니다. 경로와 학생 이름(새 학생 제외)은 담지 않습니다. 줄 없는 학생 중 현황판에서 부와 학년을 이미 고른 학생은 빼서, 다음 쓰기를 기다리는 동안 다시 묻지 않게 합니다.
 export function registerStatus(): RegisterStatus {
   return {
     failure: status.failure && { ...status.failure },
     written: status.written,
-    cells: status.cells.map((c) => ({ ...c })),
+    cells: status.cells.map((c) => (c.cell ? { ...c, cell: c.cell.map((v) => ({ in: v.in, out: v.out })) } : { ...c })),
     newStudents: status.newStudents.map((s) => ({ ...s, links: [...s.links] })),
-    unplaced: [...status.unplaced],
+    unplaced: status.unplaced.filter((id) => !placements.has(id)),
   };
+}
+
+// 목적: 명부에만 있는 학생 하나를 키('부:이름')로 찾습니다.
+// 이유: 새 학생 확인 창의 결과(/api/register/students)는 마지막 쓰기가 찾은 학생에만 적용합니다(결정 7, 2026-12-17 질문 3).
+// 방법: 알림 상태에서 키가 같은 학생의 복사본, 없으면(이미 처리했거나 다음 쓰기에서 사라짐) undefined입니다.
+export function newStudentOf(key: string): RegisterStatus['newStudents'][number] | undefined {
+  const found = status.newStudents.find((s) => s.key === key);
+  return found && { ...found, links: [...found.links] };
+}
+
+// 목적: 새 학생 확인 창에서 처리한 학생을 알림 상태에서 뺍니다.
+// 이유: 같은 결과가 두 번 와도 두 번 더하지 않고, 다음 쓰기를 기다리지 않고 현황판의 안내가 바로 사라져야 합니다.
+// 방법: 처리한 키의 학생을 빼고, 이름을 이은 학생 id는 다른 새 학생의 잇기 후보와 줄 없는 학생에서 뺍니다.
+export function settleNewStudents(keys: string[], linked: number[]): void {
+  status.newStudents = status.newStudents
+    .filter((s) => !keys.includes(s.key))
+    .map((s) => ({ ...s, links: s.links.filter((id) => !linked.includes(id)) }));
+  status.unplaced = status.unplaced.filter((id) => !linked.includes(id));
+}
+
+// 목적: 교사와 원장이 서로 다르게 고친 칸(conflict) 하나를 알림에서 꺼내고, 그때 읽은 명부 칸을 돌려줍니다.
+// 이유: 현황판의 "출석부 시각으로", "명부 시각으로"가 어느 값으로 맞출지 알아야 합니다(2026-12-18 질문 2).
+// 방법: 날짜와 학생이 같은 conflict 칸을 cells에서 빼고 그 명부 칸의 복사본을 돌려줍니다. 없으면(이미 처리함) null입니다.
+export function takeConflict(date: string, id: number): Visit[] | null {
+  const index = status.cells.findIndex((c) => c.date === date && c.id === id && c.reason === 'conflict' && c.cell);
+  if (index === -1) return null;
+  const [found] = status.cells.splice(index, 1);
+  return (found.cell as Visit[]).map((v) => ({ in: v.in, out: v.out }));
+}
+
+// 목적: 밀린 칸의 기준값을 지금 명부 칸으로 바꿉니다. persist는 부른 쪽에서 합니다.
+// 이유: "출석부 시각으로"를 고르면 원장이 고친 값은 이미 본 것이므로, 다음 쓰기가 명부 칸을 기준값과 같다고 보고 출석부 기록을 씁니다(설계 나, planCell).
+// 방법: 그 칸이 아직 밀려 있을 때만 기준값을 명부 칸의 복사본으로 둡니다.
+export function rebaseCell(date: string, id: number, cell: Visit[]): void {
+  const day = getDb().register?.pending[date];
+  if (day && Object.hasOwn(day, id)) day[id] = cell.map((v) => ({ in: v.in, out: v.out }));
 }
 
 // 목적: 명부를 첨부합니다. 오늘 기록이 있는 학생은 기준값을 모르는(null) 밀린 칸으로 둡니다.
 // 이유: 첨부한 날부터 그 파일에 씁니다(2026-12-16 결정 4). 오늘 기록은 명부 칸이 이미 맞을 수도 있어 기준값을 모름으로 둡니다(설계 나).
-// 방법: path, since(오늘), pending을 새로 두고 알림 상태와 고른 자리를 비운 뒤 persist합니다. 다른 파일로 바꿀 때도 같고, 이전 파일의 밀린 칸은 버립니다.
+// 방법: path, since(오늘), pending을 새로 두고 알림 상태와 고른 자리를 비운 뒤 persist합니다. 다른 파일로 바꿀 때도 같고, 이전 파일의 밀린 칸은 버립니다. 밀린 칸이 없어도 다음 쓰기가 명부를 읽어 새 학생과 줄 없는 학생을 세게 합니다(rosterDue).
 export function attachRegister(file: string, now: number): void {
   const db = getDb();
   const today = localDate(now);
@@ -68,6 +105,7 @@ export function attachRegister(file: string, now: number): void {
   db.register = { path: file, since: today, pending: Object.keys(day).length ? { [today]: day } : {} };
   status = emptyStatus();
   placements.clear();
+  rosterDue = true;
   clearTimer('retry');
   persist();
 }
@@ -127,12 +165,13 @@ function allLeft(date: string): boolean {
   return day.length > 0 && day.every((visits) => visits.at(-1)?.out != null);
 }
 
-// 목적: 서버가 켜질 때 지난번에 쓰지 못한 칸이 있으면 씁니다.
-// 이유: 엑셀이 잡고 있는 채로 꺼졌으면 다음 시작 때 씁니다(2026-12-16 결정 1).
-// 방법: 밀린 칸이 있으면 requestWrite를 부릅니다.
+// 목적: 서버가 켜질 때 지난번에 쓰지 못한 칸이 있으면 쓰고, 명부의 새 학생, 줄 없는 학생, 확인할 칸을 다시 셉니다.
+// 이유: 엑셀이 잡고 있는 채로 꺼졌으면 다음 시작 때 씁니다(2026-12-16 결정 1). 알림 상태는 메모리에만 있어서, 다시 켠 뒤 현황판을 열면 안내가 다시 떠야 합니다(2026-12-18 질문 2).
+// 방법: 명부를 첨부했으면 rosterDue를 켜고 requestWrite를 부릅니다. 밀린 칸이 없으면 읽기만 하고 파일은 쓰지 않습니다.
 export function startSync(): void {
-  const link = getDb().register;
-  if (link && Object.keys(link.pending).length) void requestWrite();
+  if (!getDb().register) return;
+  rosterDue = true;
+  void requestWrite();
 }
 
 // 목적: 꺼지기 전에 밀린 칸을 한 번 쓰되, limitMs보다 오래 기다리지 않습니다.
@@ -224,10 +263,10 @@ function codeOf(e: unknown): string {
 
 // 목적: 명부를 한 번 읽고, 밀린 칸을 규칙대로 고치고, 바뀐 것이 있으면 백업한 뒤 바꿔 씁니다.
 // 이유: 원장의 명부에 등하원 시각을 적되, 원장이 고친 칸과 양식을 지켜야 합니다(§9 "흐름" 1~8).
-// 방법: 읽기(크기 확인) → 엔진으로 열기 → 양식 찾기 → 날짜마다 블록 만들기, 고른 자리 넣기, 짝짓기, 칸 비교와 쓰기 → 새 학생과 자리 없는 학생 찾기 → 바뀐 칸이 있으면 메모리에서 저장 → 주 1회 백업과 직전 백업 → 같은 폴더의 임시 파일에 쓰고 rename → 끝나면 pending과 기록을 정리하고 persist합니다. await 사이에 명부가 다시 첨부됐으면 그만둡니다.
+// 방법: 읽기(크기 확인) → 엔진으로 열기 → 양식 찾기 → 날짜마다 블록 만들기, 고른 자리 넣기, 짝짓기, 칸 비교와 쓰기 → 새 학생과 자리 없는 학생 찾기 → 바뀐 칸이 있으면 메모리에서 저장 → 주 1회 백업과 직전 백업 → 같은 폴더의 임시 파일에 쓰고 rename → 끝나면 pending과 기록을 정리하고 persist합니다. await 사이에 명부가 다시 첨부됐으면 그만둡니다. 밀린 칸도 고른 자리도 없으면 rosterDue일 때만 읽고 새 학생을 셉니다(파일은 쓰지 않음).
 async function writeOnce(): Promise<void> {
   const link = getDb().register;
-  if (!link || (Object.keys(link.pending).length === 0 && placements.size === 0)) return;
+  if (!link || (Object.keys(link.pending).length === 0 && placements.size === 0 && !rosterDue)) return;
   const now = Date.now();
   const file = link.path;
   let read: { bytes: Buffer; mark: string };
@@ -305,7 +344,7 @@ async function markOf(file: string): Promise<string> {
 
 // 목적: 밀린 칸마다 할 일을 정하고, 명부 통합 문서(메모리)를 고칩니다. await가 없어 기록을 읽는 동안 바뀌지 않습니다.
 // 이유: 날짜 블록 만들기, 고른 자리 넣기, 칸 비교를 한자리에서 해야 쓰는 동안 기록이 바뀐 칸을 가려낼 수 있습니다(Never Do 2).
-// 방법: 날짜 순서로 ensureBlock 뒤 고른 자리(placements)를 넣고 matchBlock으로 짝짓습니다. 짝이 있으면 readTimes와 planCell로 keep·write·check를 정하고 write면 writeVisits합니다. 줄이 없는 재원생은 unplaced, 줄 문제(이름 중복, 학년 표시)는 cells의 name, 퇴원생이나 지운 학생은 밀린 칸을 버립니다. 블록을 만들 수 없으면 layout으로 알리고 null입니다. 마지막에 가장 최근 블록으로 새 학생과 unplaced를 다시 셉니다.
+// 방법: 날짜 순서로 ensureBlock 뒤 고른 자리(placements)를 그 부의 학년 표기로(gradeInStyle) 넣고 matchBlock으로 짝짓습니다. 짝이 있으면 readTimes와 planCell로 keep·write·check를 정하고 write면 writeVisits합니다. check 중 conflict는 읽은 명부 칸을 함께 남깁니다. 줄이 없는 재원생은 unplaced, 줄 문제(이름 중복, 학년 표시)는 cells의 name, 퇴원생이나 지운 학생은 밀린 칸을 버립니다. 블록을 만들 수 없으면 layout으로 알리고 null입니다. 마지막에 가장 최근 블록으로 새 학생과 unplaced를 다시 셉니다.
 function planWrite(book: Workbook, start: RegisterLayout, pending: Record<string, Record<string, Visit[] | null>>, now: number): { done: Done[]; drop: { date: string; id: number }[]; cells: RegisterStatus['cells']; placed: number[] } | null {
   const db = getDb();
   const students = db.students;
@@ -321,7 +360,10 @@ function planWrite(book: Workbook, start: RegisterLayout, pending: Record<string
       if (!student || student.leftOn !== null) continue;
       try {
         const before = layout;
-        layout = placeStudent(book, layout, date, student, p.side, p.grade);
+        const block = blockOf(layout, date);
+        const side = block?.sides.find((s) => s.kind === p.side);
+        const sample = block && side ? sideRows(book, layout.sheet, block, side).map((r) => r.grade) : [];
+        layout = placeStudent(book, layout, date, student, p.side, gradeInStyle(p.grade, sample));
         if (layout !== before) placed.add(id);
       } catch (e) {
         if (!(e instanceof DomainError)) throw e;
@@ -356,9 +398,11 @@ function planWrite(book: Workbook, start: RegisterLayout, pending: Record<string
       }
       const ref = timeRef(block, row);
       const current = db.records[date]?.[id] ?? [];
-      const plan = planCell(baseline, readTimes(readCell(book, layout.sheet, ref).value, date, now), current);
+      const read = readTimes(readCell(book, layout.sheet, ref).value, date, now);
+      const plan = planCell(baseline, read, current);
       if (plan.action === 'check') {
-        cells.push({ date, id, reason: plan.reason });
+        // 충돌 칸은 그때 읽은 명부 칸을 남겨 현황판에서 어느 쪽으로 맞출지 고르게 합니다(2026-12-18 질문 2)
+        cells.push(plan.reason === 'conflict' && read.ok ? { date, id, reason: plan.reason, cell: timesToVisits(read.times) } : { date, id, reason: plan.reason });
         continue;
       }
       const basedOn = current.map((v) => ({ in: v.in, out: v.out }));
@@ -383,7 +427,7 @@ function planWrite(book: Workbook, start: RegisterLayout, pending: Record<string
 
 // 목적: 쓰기를 마친 뒤 data.json의 기록과 pending을 정리하고 알림 상태를 바꿉니다.
 // 이유: 쓴 칸은 pending에서 빼되, 쓰는 동안(await 사이) 다시 바뀐 칸은 방금 쓴 값을 기준값으로 남깁니다(§9 "흐름" 8). 원장이 고친 칸은 data.json에도 가져옵니다(설계 나).
-// 방법: adopt면 기록이 계획 때와 같을 때만 기록을 바꿉니다. 그다음 기록이 명부 칸과 같으면 pending에서 빼고, 다르면 기준값을 명부 칸으로 둡니다. 퇴원생·지운 학생의 칸은 뺍니다. 바뀐 것이 있으면 persist합니다. 실패 중이었으면 성공 시각을 남깁니다.
+// 방법: adopt면 기록이 계획 때와 같을 때만 기록을 바꿉니다. 그다음 기록이 명부 칸과 같으면 pending에서 빼고, 다르면 기준값을 명부 칸으로 둡니다. 퇴원생·지운 학생의 칸은 뺍니다. 바뀐 것이 있으면 persist합니다. 명부를 읽었으므로 rosterDue를 끄고, 실패 중이었으면 성공 시각을 남깁니다.
 function commit(pending: Record<string, Record<string, Visit[] | null>>, planned: { done: Done[]; drop: { date: string; id: number }[]; cells: RegisterStatus['cells']; placed: number[] }): void {
   const db = getDb();
   let changed = false;
@@ -415,6 +459,7 @@ function commit(pending: Record<string, Record<string, Visit[] | null>>, planned
     if (Object.keys(day).length === 0) delete pending[date];
   }
   for (const id of planned.placed) placements.delete(id);
+  rosterDue = false;
   status.cells = planned.cells;
   if (status.failure) status.written = localTime(Date.now());
   status.failure = null;

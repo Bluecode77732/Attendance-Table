@@ -185,10 +185,23 @@ export function gradeRank(grade: string): number | null {
   return (level === 'M' || level === '중' ? 6 : 9) + n;
 }
 
+// 목적: 현황판에서 고른 학년(초3, 중1, 고2)을 명부가 쓰는 표기(G3, M1, H2 또는 초3, 중1, 고2)로 바꿉니다.
+// 이유: 학생 줄을 넣을 때 그 부의 다른 줄과 같은 표기로 적어야 원장이 보기에 어색하지 않습니다. 학원 명부는 G1, M2 꼴을 씁니다(§4).
+// 방법: 그 부의 학년 칸 값 중 G·M·H로 시작하는 것이 초·중·고로 시작하는 것보다 적지 않으면 영문 표기, 아니면 한글 표기입니다. 읽을 수 없는 학년은 그대로 돌려줍니다.
+export function gradeInStyle(grade: string, sample: string[]): string {
+  const rank = gradeRank(grade);
+  if (rank === null) return grade;
+  const letters = sample.filter((g) => /^[GMH]\s*\d/i.test(g.trim())).length;
+  const korean = sample.filter((g) => /^[초중고]\s*\d/.test(g.trim())).length;
+  const [elementary, middle, high] = letters >= korean ? ['G', 'M', 'H'] : ['초', '중', '고'];
+  if (rank <= 6) return `${elementary}${rank}`;
+  return rank <= 9 ? `${middle}${rank - 6}` : `${high}${rank - 9}`;
+}
+
 // 목적: 이름에서 부 표시((초), (중))를 떼어 짝짓기에 쓸 글자와 부를 구합니다.
-// 이유: 이름으로 짝짓되 끝의 (초)/(중)은 떼고 비교하고, 그 표시로 부를 고릅니다(결정 6).
+// 이유: 이름으로 짝짓되 끝의 (초)/(중)은 떼고 비교하고, 그 표시로 부를 고릅니다(결정 6). 현황판에서 학생을 더하거나 이름을 이을 때도 같은 이름이 있는지 이것으로 봅니다(lib/teacher.ts).
 // 방법: 앞뒤 공백을 지우고 끝의 (초)나 (중)을 뗍니다. 학년 표시((초3))는 이름의 일부로 둡니다.
-function nameKey(name: string): { key: string; kind: SideKind | null } {
+export function nameKey(name: string): { key: string; kind: SideKind | null } {
   const trimmed = name.trim();
   const m = SIDE_SUFFIX_RE.exec(trimmed);
   return m ? { key: trimmed.slice(0, m.index), kind: m[1] as SideKind } : { key: trimmed, kind: null };

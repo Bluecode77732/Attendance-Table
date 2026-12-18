@@ -229,14 +229,53 @@ describe('명부 쓰기', () => {
     records.advanceVisit(student(4), at(D, 16, 0), true);
     await sync.requestWrite();
     assert.deepEqual(sync.registerStatus().cells, [
-      { date: D, id: 1, reason: 'conflict' },
+      { date: D, id: 1, reason: 'conflict', cell: visits('15:10', '17:00') },
       { date: D, id: 2, reason: 'unreadable' },
-    ]);
+    ], '둘 다 고친 칸은 그때 읽은 명부 칸을 함께 남겨요');
     assert.equal(await timeText(D, '가온'), '15:10\n17:00');
     assert.equal(await timeText(D, '나래'), '늦음');
     assert.equal(await timeText(D, '다솜'), '16:00');
     assert.deepEqual(Object.keys(pending()[D]).sort(), ['1', '2'], '알린 칸은 밀린 채로 남아요');
     assert.deepEqual(store.getDb().records[D][1], visits('15:02', '17:00'), '기록은 그대로예요');
+  });
+
+  it('충돌 칸은 꺼내면 알림에서 빠지고, 기준값을 명부 칸으로 바꾸면 출석부 시각을 써요', async () => {
+    await fresh();
+    records.advanceVisit(student(1), at(D, 15, 0), true);
+    records.advanceVisit(student(1), at(D, 17, 0), true);
+    await sync.requestWrite();
+    await ownerTypes(D, '가온', '15:10\n17:00');
+    records.editRecords(D, 1, visits('15:02', '17:00'));
+    await sync.requestWrite();
+    const cell = sync.takeConflict(D, 1);
+    assert.deepEqual(cell, visits('15:10', '17:00'));
+    assert.equal(sync.takeConflict(D, 1), null, '한 번 꺼낸 칸은 다시 꺼낼 수 없어요');
+    assert.deepEqual(sync.registerStatus().cells, []);
+    sync.rebaseCell(D, 1, cell);
+    await sync.requestWrite();
+    assert.equal(await timeText(D, '가온'), '15:02\n17:00');
+    assert.deepEqual(pending(), {});
+  });
+
+  it('첨부하자마자 밀린 칸이 없어도 명부를 읽어 새 학생을 알리고, 명부 파일은 바꾸지 않아요', async () => {
+    await fresh({ names: NAMES.filter((n) => n !== '아라') });
+    const before = fs.readFileSync(REGISTER);
+    await sync.requestWrite();
+    assert.deepEqual(sync.registerStatus().newStudents.map((s) => s.key), ['중:아라']);
+    assert.ok(fs.readFileSync(REGISTER).equals(before));
+    assert.equal(fs.existsSync(BACKUP) && fs.readdirSync(BACKUP).some((n) => n.startsWith('명부')), false, '쓰지 않았으니 명부 백업도 없어요');
+  });
+
+  it('고른 학년은 그 부의 다른 줄과 같은 표기(G3)로 적어요', async () => {
+    await fresh({ names: [...NAMES, '여름'] });
+    records.advanceVisit(student(11), at(D, 15, 0), true);
+    sync.setPlacement(11, '초', '초3');
+    await sync.requestWrite();
+    const book = await wb.openWorkbook(fs.readFileSync(REGISTER));
+    const found = await reg.findLayout(book);
+    const block = reg.blockOf(found.layout, D);
+    const row = block.sides.flatMap((s) => reg.sideRows(book, found.layout.sheet, block, s)).find((r) => r.name === '여름');
+    assert.equal(row.grade, 'G3');
   });
 
   it('지난 날짜는 날짜 순서 자리에 블록을 만들어 써요', async () => {

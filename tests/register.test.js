@@ -269,6 +269,16 @@ describe('학년 순서 자리', () => {
     assert.equal(rowTag(9), rowTag(8), '늘린 줄은 마지막 학생 줄과 같은 높이');
     assert.equal(wb.readCell(book, sheet, 'N9').style, wb.readCell(book, sheet, 'N8').style);
   });
+
+  it('현황판에서 고른 학년을 그 부의 표기로 바꿔요', () => {
+    assert.equal(reg.gradeInStyle('초3', ['G1', 'G3', '']), 'G3');
+    assert.equal(reg.gradeInStyle('중1', ['M1', 'H2']), 'M1');
+    assert.equal(reg.gradeInStyle('고2', ['M1', 'H2']), 'H2');
+    assert.equal(reg.gradeInStyle('초3', ['초1', '초2', 'G4']), '초3', '한글 표기가 더 많으면 한글');
+    assert.equal(reg.gradeInStyle('G3', ['초1']), '초3');
+    assert.equal(reg.gradeInStyle('초3', []), 'G3', '빈 부는 학원 명부처럼 영문 표기');
+    assert.equal(reg.gradeInStyle('4학년', ['G1']), '4학년', '읽을 수 없는 학년은 그대로');
+  });
 });
 
 describe('시각 칸 읽기', () => {

@@ -72,9 +72,38 @@ export type RegisterReason = 'locked' | 'missing' | 'damaged' | 'layout' | 'unsu
 export interface RegisterStatus {
   failure: { since: string; reason: RegisterReason } | null; // 밀린 쓰기가 처음 실패한 시각과 이유
   written: string | null; // 실패했던 쓰기가 마지막으로 성공한 시각(HH:MM). 성공 팝업에 씁니다
-  cells: { date: string; id: number; reason: 'unreadable' | 'conflict' | 'name' }[]; // 쓰지 않고 확인을 부탁할 칸
+  cells: { date: string; id: number; reason: 'unreadable' | 'conflict' | 'name'; cell?: Visit[] }[]; // 쓰지 않고 확인을 부탁할 칸. conflict면 cell에 그때 읽은 명부 칸을 둡니다(현황판의 "명부 시각으로")
   newStudents: { key: string; side: '초' | '중'; grade: string; name: string; links: number[] }[]; // 명부에만 있는 학생. key는 '부:이름'(질문 3)
-  unplaced: number[]; // 가장 최근 블록에 줄이 없는 재원생 id
+  unplaced: number[]; // 가장 최근 블록에 줄이 없고 부와 학년도 고르지 않은 재원생 id
+}
+
+// 첨부를 기다리는 명부 파일의 요약. 파일을 읽어 양식을 확인한 결과입니다
+export interface RegisterSummary {
+  blocks: number; // 날짜 블록 수
+  latest: string; // 가장 최근 블록의 날짜(YYYY-MM-DD)
+  students: number; // 가장 최근 블록의 학생 줄 수
+}
+
+// 교사 PC에 보내는 첨부 후보. 경로는 담지 않습니다
+export interface RegisterCandidateView {
+  file: string; // 파일 이름
+  folder: string; // 폴더 이름(바탕 화면, 문서, 다운로드는 그 이름으로)
+  size: number; // 바이트
+  modified: string; // 수정 시각 'YYYY-MM-DD HH:MM'
+  summary: RegisterSummary | null; // 쓸 수 없는 파일이면 null
+  problem: RegisterReason | null; // 쓸 수 없는 까닭. null이면 첨부할 수 있습니다
+}
+
+// 현황판의 학원 명부 상태(teacherState.register). 교사 PC에만 갑니다
+export interface RegisterView {
+  file: string | null; // 첨부한 명부의 파일 이름. 경로는 보내지 않습니다
+  picking: boolean; // 파일 선택 창이 열려 있는지
+  candidates: RegisterCandidateView[]; // 승인을 기다리는 파일. 끌어다 놓은 파일이 여러 폴더에 있으면 여럿입니다
+  pending: RegisterStatus['failure']; // 밀린 쓰기가 처음 실패한 시각과 이유
+  written: string | null; // 실패했던 쓰기가 성공한 시각(성공 팝업)
+  cells: { date: string; id: number; reason: 'conflict' | 'name'; app: string[]; register: string[] }[]; // 알릴 칸. 시각은 출석부와 명부의 시각 목록입니다(2026-12-18 질문 2: unreadable은 알리지 않음)
+  newStudents: RegisterStatus['newStudents'];
+  unplaced: number[];
 }
 
 export type VisitStatus = 'absent' | 'in' | 'out';
@@ -119,6 +148,7 @@ export interface TeacherState {
   address: string | null;
   addressCount: number;
   saveError: { time: string } | null; // 저장이 실패한 채이면 처음 실패한 시각. 교사 PC에만 갑니다
+  register: RegisterView; // 학원 명부 연동(ACADEMY-REGISTER §9). 교사 PC에만 갑니다
 }
 
 export interface MonthRecords {

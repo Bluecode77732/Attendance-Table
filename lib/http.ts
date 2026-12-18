@@ -186,6 +186,13 @@ async function handleTeacher(req: IncomingMessage, res: ServerResponse, url: URL
     case '/api/address/next': teacher.nextAddress(); break;
     case '/api/page/open': teacher.pageOpen(body.pageId); break;
     case '/api/page/close': teacher.pageClose(body.pageId); break;
+    case '/api/register/pick': void teacher.registerPick(); break;
+    case '/api/register/find': extra = { found: await teacher.registerFind(body.name, body.size, body.mtimeMs) }; break;
+    case '/api/register/attach': teacher.registerAttach(body.index, now); break;
+    case '/api/register/cancel': teacher.registerCancel(); break;
+    case '/api/register/students': teacher.registerStudents(body.add, body.link); break;
+    case '/api/register/place': teacher.registerPlace(body.id, body.side, body.grade); break;
+    case '/api/register/resolve': teacher.registerResolve(body.date, body.id, body.keep); break;
     default:
       throw new HttpError(404, '없는 API입니다.');
   }

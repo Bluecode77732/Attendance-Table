@@ -10,6 +10,30 @@ const PASTE_BYTES_MAX = 63_000; // 서버의 요청 크기 한도(64KB) 안에 �
 const NOTICE_MS = 15_000; // 오른쪽 아래 알림 팝업은 쌓였든 혼자든 15초 뒤 사라집니다(2026-12-16 개발자 답)
 const MAX_VISITS = 10; // 서버의 하루 방문 한도(MAX_VISITS_PER_DAY)와 같습니다
 const TODAY_CHANGED = '수정 도중 학생이 출결을 한 관계로, 수정하는 창을 닫고 다시 열어 수정해 주세요.'; // 2026-12-17 개발자가 정한 문구
+const NOTICE_NAMES_MAX = 3; // 알림 팝업에 이름을 이만큼까지 적고 나머지는 "외 n명"으로 줄입니다
+
+// 학원 명부 전체를 쓰지 못한 이유별 안내(2026-12-18 질문 1). since는 처음 실패한 시각입니다
+const REGISTER_FAILURE = {
+  locked: (since) => `학원 명부가 엑셀에 열려 있어 기록을 쓰지 못했어요(${since}부터). 명부를 저장하고 닫아 주세요. 닫으면 앱이 1분 안에 명부를 다시 쓸 수 있어요.`,
+  missing: (since) => `학원 명부 파일을 찾을 수 없거나 바꿀 수 없어요(${since}부터). 파일을 옮겼거나 이름을 바꿨다면 '명단 붙여넣기'에서 다시 첨부해 주세요.`,
+  damaged: (since) => `학원 명부 파일을 열 수 없어요(${since}부터). 엑셀에서 열리는지 확인하고, 암호를 걸었다면 풀어 주세요.`,
+  layout: (since) => `학원 명부에서 날짜 일지 양식을 찾지 못했어요(${since}부터). 날짜 줄과 그 아래 '등하원 시간' 제목 줄이 그대로 있는지 확인해 주세요.`,
+  unsupported: (since) => `학원 명부 일지에 출석부가 다루지 못하는 내용(수식, 그림, 조건부 서식 등)이 있어요(${since}부터). 그 내용을 지우거나 다른 시트로 옮겨 주세요.`,
+};
+
+// 첨부 후보 파일을 쓸 수 없는 까닭
+const CANDIDATE_PROBLEM = {
+  missing: '이 파일을 읽을 수 없어요.',
+  damaged: '엑셀 파일로 열 수 없어요. 암호가 걸려 있으면 풀어 주세요.',
+  layout: '날짜 일지 양식을 찾지 못했어요. 학원 명부 파일이 맞는지 확인해 주세요.',
+  unsupported: '일지에 출석부가 다루지 못하는 내용(수식, 그림, 조건부 서식 등)이 있어요.',
+};
+
+// 부·학년 고르기의 선택지. 값은 '부:학년'입니다(결정 8)
+const PLACE_GROUPS = [
+  { label: '초등부', side: '초', grades: ['초1', '초2', '초3', '초4', '초5', '초6'] },
+  { label: '중고등부', side: '중', grades: ['중1', '중2', '중3', '고1', '고2', '고3'] },
+];
 
 const grid = document.getElementById('grid');
 const summaryEl = document.getElementById('summary');
@@ -44,6 +68,13 @@ const addrNextBtn = document.getElementById('addr-next');
 const pairCodeEl = document.getElementById('pair-code');
 const pairLeftEl = document.getElementById('pair-left');
 const deviceListEl = document.getElementById('device-list');
+const registerDrop = document.getElementById('register-drop');
+const registerStatusEl = document.getElementById('register-status');
+const newcomersDialog = document.getElementById('newcomers-dialog');
+const newcomersLead = document.getElementById('newcomers-lead');
+const newcomersList = document.getElementById('newcomers-list');
+const placeDialog = document.getElementById('place-dialog');
+const placeList = document.getElementById('place-list');
 
 let state = null;
 let students = [];
@@ -65,6 +96,12 @@ let pastedRows = null;
 let polling = false;
 let toastTimer = null;
 let toastKind = '';
+let addedId = null; // 방금 추가해 이름을 입력 중인 학생. 이름을 마치면 부·학년을 묻습니다(결정 8)
+let drawnRegisterKey = null;
+let drawnNewcomersKey = null;
+let placeIds = []; // 부·학년 고르기 창에 보인 학생
+// 명부 알림을 마지막으로 띄운 때의 값. 같은 값이면 다시 띄우지 않고, 바뀌면 띄웁니다. 현황판을 새로 열면 남아 있는 알림을 다시 띄웁니다
+const registerSeen = { failure: '', written: undefined, conflict: '', name: '', newStudents: '', unplaced: '' };
 
 // 목적: 교사 동작을 서버에 보내고 돌아온 최신 상태를 그립니다.
 // 이유: 모든 쓰기 동작이 같은 "요청 → 상태 반영 → 실패 안내" 흐름을 씁니다.
@@ -102,22 +139,47 @@ function hideToast() {
 
 // 목적: 현황판 오른쪽 맨 아래에 닫기 버튼이 있는 알림 팝업을 띄웁니다.
 // 이유: 아래 가운데 토스트는 하나만 보이고 저장 실패나 연결 끊김이 덮어씁니다. 다시 붙여넣기의 "시트에 없는 학생" 안내처럼 교사가 읽고 손써야 하는 알림은 따로 쌓여야 합니다. 명부 연동의 밀린 쓰기 안내도 같은 크기의 이 팝업을 씁니다(2026-12-16 개발자 답).
-// 방법: 상자를 목록 끝에 붙여 먼저 뜬 팝업이 위로 밀려 올라가게 합니다. 닫기를 누르거나 NOTICE_MS(15초)가 지나면 그 상자만 지웁니다. 글은 textContent로 넣습니다.
-function showNotice(text) {
+// 방법: 상자를 목록 끝에 붙여 먼저 뜬 팝업이 위로 밀려 올라가게 합니다. 닫기를 누르거나 NOTICE_MS(15초)가 지나면 그 상자만 지웁니다. 글은 textContent로 넣습니다. kind가 'ok'면 초록 원형 체크를 앞에 붙이고(결정 16의 성공 팝업), action이 있으면 닫기 앞에 그 버튼을 둡니다. 그 버튼을 누르면 팝업을 닫고 onClick을 부릅니다.
+function showNotice(text, { kind = '', action = null } = {}) {
   const box = document.createElement('div');
-  box.className = 'notice';
+  box.className = kind ? `notice ${kind}` : 'notice';
+  const body = document.createElement('div');
+  body.className = 'notice-body';
+  if (kind === 'ok') {
+    const check = document.createElement('span');
+    check.className = 'check';
+    check.setAttribute('aria-hidden', 'true');
+    check.textContent = '✓';
+    body.append(check);
+  }
   const message = document.createElement('p');
   message.textContent = text;
+  body.append(message);
+  const buttons = document.createElement('div');
+  buttons.className = 'notice-buttons';
+  const timer = setTimeout(() => box.remove(), NOTICE_MS);
+  const dismiss = () => {
+    clearTimeout(timer);
+    box.remove();
+  };
+  if (action) {
+    const go = document.createElement('button');
+    go.className = 'btn';
+    go.type = 'button';
+    go.textContent = action.label;
+    go.addEventListener('click', () => {
+      dismiss();
+      action.onClick();
+    });
+    buttons.append(go);
+  }
   const close = document.createElement('button');
   close.className = 'btn';
   close.type = 'button';
   close.textContent = '닫기';
-  const timer = setTimeout(() => box.remove(), NOTICE_MS);
-  close.addEventListener('click', () => {
-    clearTimeout(timer);
-    box.remove();
-  });
-  box.append(message, close);
+  close.addEventListener('click', dismiss);
+  buttons.append(close);
+  box.append(body, buttons);
   noticesEl.append(box);
 }
 
@@ -144,12 +206,13 @@ function classNamesOf(student, classes) {
 
 // 목적: 서버가 준 최신 상태를 화면에 반영합니다.
 // 이유: 폴링 응답과 교사 동작 응답이 모두 이 한 경로로 화면을 갱신해야 서로 어긋나지 않습니다.
-// 방법: 옛 응답(rev가 작음)은 버립니다. 이름 입력 중이면 입력창이 날아가지 않게 학생 목록과 칸 갱신은 건너뜁니다. 구조(학생과 칸에 보일 반 이름)가 같으면 색만, 다르면 전체를 다시 그립니다. 다음 비교를 위해 학생 목록과 함께 받은 반 목록도 기억합니다. 반 선택과 열린 창은 학생 목록을 바꾼 뒤에 맞춥니다. 학원 이름과 저장 실패 안내는 이름을 고치는 중에도 맞춥니다.
+// 방법: 옛 응답(rev가 작음)은 버립니다. 이름 입력 중이면 입력창이 날아가지 않게 학생 목록과 칸 갱신은 건너뜁니다. 구조(학생과 칸에 보일 반 이름)가 같으면 색만, 다르면 전체를 다시 그립니다. 다음 비교를 위해 학생 목록과 함께 받은 반 목록도 기억합니다. 반 선택과 열린 창은 학생 목록을 바꾼 뒤에 맞춥니다. 학원 이름, 저장 실패 안내, 학원 명부 알림은 이름을 고치는 중에도 맞춥니다.
 function applyState(next) {
   if (next.rev < rev) return;
   state = next;
   drawAcademy();
   drawSaveError();
+  noticeRegister();
   if (editingId === null) {
     rev = next.rev;
     const structural = structureKey(next.students, next.classes) !== structureKey(students, shownClasses);
@@ -455,26 +518,39 @@ function startEdit(student) {
 
 // 목적: 입력한 이름을 저장하고 수정 상태를 끝냅니다.
 // 이유: Enter와 blur가 연달아 불려도 한 번만 처리해야 합니다(다시 그리면서 입력창이 사라질 때 blur가 또 옵니다).
-// 방법: editingId가 이미 다르면 바로 반환. 바뀐 이름이면 화면에 먼저 반영하고 서버에 보냅니다(공백뿐이면 버림). 서버 응답이 실패하면 다음 폴링이 원래 이름으로 되돌립니다.
-function commitEdit(id, value) {
+// 방법: editingId가 이미 다르면 바로 반환. 바뀐 이름이면 화면에 먼저 반영하고 서버에 보냅니다(공백뿐이면 버림). 서버 응답이 실패하면 다음 폴링이 원래 이름으로 되돌립니다. 방금 추가한 학생이면 이름을 보낸 뒤 부·학년 고르기 창을 엽니다(afterAdd).
+async function commitEdit(id, value) {
   if (editingId !== id) return;
   editingId = null;
   const student = students.find((s) => s.id === id);
   const name = value.trim();
+  let renamed = null;
   if (student && name && name !== student.name) {
     student.name = name;
-    act('/api/rename', { id, name });
+    renamed = act('/api/rename', { id, name });
   }
   render();
+  await renamed;
+  afterAdd(id);
 }
 
 // 목적: 이름 수정을 저장 없이 끝냅니다.
 // 이유: Esc로 실수를 되돌릴 수 있어야 합니다.
-// 방법: commitEdit과 같은 중복 호출 방어 후 editingId만 풀고 다시 그립니다.
+// 방법: commitEdit과 같은 중복 호출 방어 후 editingId만 풀고 다시 그립니다. 방금 추가한 학생이면 부·학년 고르기 창을 엽니다(afterAdd).
 function cancelEdit(id) {
   if (editingId !== id) return;
   editingId = null;
   render();
+  afterAdd(id);
+}
+
+// 목적: 방금 추가한 학생의 이름을 마치면 학원 명부의 부와 학년을 묻습니다.
+// 이유: 현황판에서 추가한 학생은 그 자리에서 부와 학년을 골라 명부의 학년 순서 자리에 적습니다(결정 8).
+// 방법: 추가한 학생이 아니면 아무것도 하지 않습니다. 명부를 첨부했고 다른 창이 열려 있지 않을 때만 그 학생 하나로 부·학년 고르기 창을 엽니다.
+function afterAdd(id) {
+  if (addedId !== id) return;
+  addedId = null;
+  if (state && state.register.file && !document.querySelector('dialog[open]')) openPlace([id]);
 }
 
 // 목적: 수정을 마친 학생 칸의 토글 버튼으로 포커스를 돌려줍니다.
@@ -487,13 +563,14 @@ function focusToggle(id) {
 
 // 목적: 새 학생을 명단 끝에 넣고 바로 이름을 입력하게 합니다.
 // 이유: 붙여넣기 뒤에 한 명씩 추가하는 경로입니다(DEC-12). 반을 고른 상태면 그 반에 넣어야 바로 보입니다.
-// 방법: 서버에 추가 요청(고른 반 포함) → 응답 상태를 반영 → 새 학생이 있는 페이지로 이동 → 수정 상태로 렌더.
+// 방법: 서버에 추가 요청(고른 반 포함) → 응답 상태를 반영 → 새 학생이 있는 페이지로 이동 → 수정 상태로 렌더. 이름을 마치면 부·학년을 묻도록 그 학생 id를 기억합니다(afterAdd).
 async function addStudent() {
   try {
     const next = await api('/api/add', classFilter === 'all' ? {} : { classId: classFilter });
     editingId = null;
     applyState(next);
     editingId = next.id;
+    addedId = next.id;
     page = Math.floor((visibleStudents().length - 1) / PER_PAGE);
     render();
   } catch (e) {
@@ -919,6 +996,297 @@ async function applyPaste() {
   pasteDialog.close();
 }
 
+// 목적: 학생 id로 지금 이름을 찾습니다.
+// 이유: 명부 알림과 창은 id만 받고 이름은 현황판의 학생 목록에서 씁니다.
+// 방법: 최신 상태의 학생 목록에서 찾고, 없으면(그사이 지움) '지운 학생'입니다.
+function studentName(id) {
+  return state.students.find((s) => s.id === id)?.name ?? '지운 학생';
+}
+
+// 목적: 'YYYY-MM-DD'를 '12월 18일'로 바꿉니다.
+// 이유: 명부 알림은 현황판의 시계와 같은 말로 날짜를 적습니다.
+// 방법: 월과 일을 숫자로 읽어 붙입니다.
+function shortDate(date) {
+  const [, m, d] = date.split('-').map(Number);
+  return `${m}월 ${d}일`;
+}
+
+// 목적: 이름 목록을 알림 한 줄에 맞게 줄입니다.
+// 이유: 학생이 많으면 팝업이 길어져 다른 알림을 가립니다.
+// 방법: NOTICE_NAMES_MAX명까지 쉼표로 잇고, 넘으면 '외 n명'을 붙입니다.
+function shortList(items) {
+  const shown = items.slice(0, NOTICE_NAMES_MAX).join(', ');
+  return items.length > NOTICE_NAMES_MAX ? `${shown} 외 ${items.length - NOTICE_NAMES_MAX}명` : shown;
+}
+
+// 목적: 시각 목록(등원, 하원, …)을 한 줄 글로 적습니다.
+// 이유: 시각이 다른 칸에서 출석부와 명부의 시각을 나란히 보여 줍니다.
+// 방법: 쉼표로 잇고, 비었으면 '빈칸'입니다.
+function timesText(times) {
+  return times.length ? times.join(', ') : '빈칸';
+}
+
+// 목적: 학원 명부의 상태가 바뀌면 오른쪽 아래에 알림 팝업을 띄웁니다.
+// 이유: 밀린 쓰기, 시각이 다른 칸, 줄을 정할 수 없는 학생, 새 학생, 줄 없는 학생은 원장이 손써야 합니다(결정 4, 6, 7, 8, 16, 2026-12-18 질문 2). 2초마다 같은 팝업이 뜨면 안 됩니다.
+// 방법: 종류마다 지난번 값(registerSeen)과 비교해 바뀌었고 비어 있지 않을 때만 띄웁니다. 현황판을 새로 열면 지난번 값이 비어 있어 남은 알림이 다시 뜹니다. 성공 팝업은 처음 받은 값을 기준으로, 그 뒤 성공 시각이 바뀔 때만 띄웁니다(성공 팝업을 띄우는 때는 미정, §7). 읽을 수 없는 칸(unreadable)은 서버가 보내지 않습니다.
+function noticeRegister() {
+  const reg = state.register;
+  const seen = (kind, key) => {
+    if (registerSeen[kind] === key) return true;
+    registerSeen[kind] = key;
+    return key === '';
+  };
+  if (!seen('failure', reg.pending ? reg.pending.reason : '')) {
+    showNotice(REGISTER_FAILURE[reg.pending.reason](reg.pending.since));
+  }
+  if (registerSeen.written === undefined) registerSeen.written = reg.written;
+  else if (reg.written !== registerSeen.written) {
+    registerSeen.written = reg.written;
+    if (reg.written) showNotice(`학원 명부에 기록을 썼어요(${reg.written}).`, { kind: 'ok' });
+  }
+  const conflicts = reg.cells.filter((c) => c.reason === 'conflict');
+  if (!seen('conflict', conflicts.map((c) => `${c.date}:${c.id}`).join(','))) {
+    const list = shortList(conflicts.map((c) => `${studentName(c.id)} ${shortDate(c.date)}`));
+    showNotice(`기록 화면과 학원 명부의 시각이 다른 칸이 ${conflicts.length}개 있어요(${list}). '명단 붙여넣기'의 학원 명부에서 맞는 시각을 골라 주세요.`, {
+      action: { label: '시각 고르기', onClick: openPaste },
+    });
+  }
+  const nameIds = [...new Set(reg.cells.filter((c) => c.reason === 'name').map((c) => c.id))];
+  if (!seen('name', nameIds.join(','))) {
+    showNotice(`학원 명부에서 학생 줄을 정할 수 없는 학생이 ${nameIds.length}명 있어요(${shortList(nameIds.map(studentName))}). 같은 부에 같은 이름이 있으면 이름 뒤에 (초3)처럼 학년을 붙이고, 이미 붙였다면 학년 칸과 맞게 고쳐 주세요. 그동안 이 학생의 시각은 명부에 쓰지 않아요.`);
+  }
+  if (!seen('newStudents', reg.newStudents.map((s) => s.key).join('\n'))) {
+    showNotice(`명부에 새 학생 ${reg.newStudents.length}명이 확인되었습니다. 추가할까요?`, {
+      action: { label: '확인하기', onClick: openNewcomers },
+    });
+  }
+  if (!seen('unplaced', reg.unplaced.join(','))) {
+    showNotice(`명부에 줄이 없는 학생이 ${reg.unplaced.length}명 있어요. 부와 학년을 골라 주세요.`, {
+      action: { label: '고르기', onClick: () => openPlace(state.register.unplaced) },
+    });
+  }
+}
+
+// 목적: 명단 붙여넣기 창을 엽니다.
+// 이유: 머리줄 버튼과 시각이 다른 칸 알림의 "시각 고르기"가 같은 창을 엽니다.
+// 방법: 다른 창이 열려 있으면 닫고, 학원 명부 자리를 그린 뒤 엽니다.
+function openPaste() {
+  for (const open of document.querySelectorAll('dialog[open]')) open.close();
+  drawnRegisterKey = null;
+  openDialog(pasteDialog, drawRegister);
+}
+
+// 목적: 명단 붙여넣기 창의 학원 명부 자리(첨부한 파일, 파일 고르기, 후보, 밀린 쓰기, 확인할 것)를 그립니다.
+// 이유: 원장은 이 창에서 명부를 첨부하고(결정 20), 시각이 다른 칸을 어느 쪽으로 맞출지 고릅니다(2026-12-18 질문 2).
+// 방법: 명부 상태가 지난번과 같으면 다시 그리지 않아, 누르는 사이에 버튼이 바뀌지 않습니다(drawDevices와 같은 까닭). 버튼에는 data-act와 필요한 값을 두고, 누르기는 onRegisterClick이 받습니다. 글은 모두 textContent로 넣습니다.
+function drawRegister() {
+  const reg = state.register;
+  const names = reg.cells.map((c) => studentName(c.id));
+  const key = JSON.stringify([reg, names]);
+  if (key === drawnRegisterKey) return;
+  drawnRegisterKey = key;
+  const lines = [];
+  const line = (text, className = '') => {
+    const p = document.createElement('p');
+    if (className) p.className = className;
+    p.textContent = text;
+    lines.push(p);
+    return p;
+  };
+  const button = (text, act, data = {}) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn';
+    b.textContent = text;
+    b.dataset.act = act;
+    Object.assign(b.dataset, data);
+    return b;
+  };
+  line(reg.file ? `첨부한 파일: ${reg.file}` : '아직 첨부한 파일이 없어요.', 'strong');
+  if (reg.picking) line('파일 선택 창이 열려 있어요. 창에서 파일을 골라 주세요. 창이 보이지 않으면 작업 표시줄을 확인해 주세요.');
+  if (reg.candidates.length) {
+    line(reg.candidates.length > 1 ? '같은 파일이 여러 곳에 있어요. 첨부할 파일을 골라 주세요.' : '이 파일을 첨부할까요?', 'strong');
+    reg.candidates.forEach((c, index) => {
+      const row = line(`${c.file} (${c.folder}, ${c.modified} 수정)`, 'candidate');
+      const detail = document.createElement('span');
+      detail.className = 'detail';
+      detail.textContent = c.problem
+        ? CANDIDATE_PROBLEM[c.problem]
+        : `날짜 일지 ${c.summary.blocks}개, 가장 최근 ${shortDate(c.summary.latest)}, 학생 ${c.summary.students}명`;
+      row.append(detail);
+      if (!c.problem) row.append(button('첨부하기', 'attach', { index: String(index) }));
+    });
+    lines.at(-1).append(button('취소', 'cancel'));
+  }
+  if (reg.pending) line(REGISTER_FAILURE[reg.pending.reason](reg.pending.since), 'warn');
+  const conflicts = reg.cells.filter((c) => c.reason === 'conflict');
+  if (conflicts.length) {
+    line(`기록 화면과 명부의 시각이 다른 칸 ${conflicts.length}개`, 'strong');
+    for (const c of conflicts) {
+      const row = line(`${studentName(c.id)} ${shortDate(c.date)}: 출석부 ${timesText(c.app)} / 명부 ${timesText(c.register)}`, 'candidate');
+      const data = { date: c.date, id: String(c.id) };
+      row.append(button('출석부 시각으로', 'keep-app', data), button('명부 시각으로', 'keep-register', data));
+    }
+  }
+  const nameIds = [...new Set(reg.cells.filter((c) => c.reason === 'name').map((c) => c.id))];
+  if (nameIds.length) line(`명부에서 줄을 정할 수 없는 학생: ${nameIds.map(studentName).join(', ')}. 같은 부에 같은 이름이 있으면 이름 뒤에 (초3)처럼 학년을 붙여 주세요.`);
+  if (reg.newStudents.length) line(`명부에 새 학생 ${reg.newStudents.length}명이 확인되었습니다.`).append(button('확인하기', 'newcomers'));
+  if (reg.unplaced.length) line(`명부에 줄이 없는 학생이 ${reg.unplaced.length}명 있어요.`).append(button('부·학년 고르기', 'place'));
+  registerStatusEl.replaceChildren(...lines);
+}
+
+// 목적: 학원 명부 자리의 버튼(첨부하기, 취소, 출석부 시각으로, 명부 시각으로, 확인하기, 부·학년 고르기)을 처리합니다.
+// 이유: 버튼이 상태에 따라 새로 그려지므로 이벤트 위임으로 받습니다.
+// 방법: data-act로 나눠 서버에 보내거나 창을 엽니다. 명부 칸이 비어 있는데 "명부 시각으로"를 고르면 그날 기록이 지워지므로 confirm으로 한 번 묻습니다.
+async function onRegisterClick(event) {
+  const b = event.target.closest('button[data-act]');
+  if (!b) return;
+  const what = b.dataset.act;
+  if (what === 'attach') {
+    if (await act('/api/register/attach', { index: Number(b.dataset.index) })) showToast('학원 명부를 첨부했어요.', 4000, 'info');
+  } else if (what === 'cancel') {
+    act('/api/register/cancel', {});
+  } else if (what === 'keep-app' || what === 'keep-register') {
+    const id = Number(b.dataset.id);
+    const cell = state.register.cells.find((c) => c.reason === 'conflict' && c.date === b.dataset.date && c.id === id);
+    if (what === 'keep-register' && cell && cell.register.length === 0
+      && !confirm(`명부 칸이 비어 있어요. ${studentName(id)} 학생의 ${shortDate(b.dataset.date)} 출석 기록을 지울까요?`)) return;
+    act('/api/register/resolve', { date: b.dataset.date, id, keep: what === 'keep-app' ? 'app' : 'register' });
+  } else if (what === 'newcomers') {
+    openNewcomers();
+  } else if (what === 'place') {
+    openPlace(state.register.unplaced);
+  }
+}
+
+// 목적: 첨부 자리에 놓은 파일을 서버에 찾게 합니다.
+// 이유: 브라우저는 놓인 파일의 경로를 알려 주지 않아, 이름, 크기, 수정 시각만 보내고 서버가 정해진 폴더에서 찾습니다(결정 22). 내용은 보내지 않습니다.
+// 방법: 첫 파일만 봅니다. .xlsx가 아니면 안내만 합니다. 서버가 찾지 못하면 파일 선택 창을 띄웠다고 알립니다.
+async function onRegisterDrop(event) {
+  event.preventDefault();
+  registerDrop.classList.remove('over');
+  const file = event.dataTransfer.files[0];
+  if (!file) return;
+  if (!/\.xlsx$/i.test(file.name)) {
+    showToast('엑셀 파일(.xlsx)만 첨부할 수 있어요.', 4000, 'error');
+    return;
+  }
+  const data = await act('/api/register/find', { name: file.name, size: file.size, mtimeMs: file.lastModified });
+  if (data && !data.found) showToast('놓은 파일을 찾지 못해 파일 선택 창을 띄웠어요. 창에서 같은 파일을 골라 주세요.', 6000, 'info');
+}
+
+// 목적: 끌어다 놓은 파일이 첨부 자리 밖에 떨어지면 브라우저가 열지 않게 막습니다.
+// 이유: 크롬은 놓인 파일을 그 탭에서 열어 현황판이 사라집니다(결정 22).
+// 방법: 파일을 끄는 dragover와 drop이 첨부 자리 밖이면 기본 동작을 막고 놓을 수 없다고 표시합니다. 글자를 끄는 것은 그대로 둡니다.
+function blockStrayDrop(event) {
+  if (!event.dataTransfer || !event.dataTransfer.types.includes('Files') || registerDrop.contains(event.target)) return;
+  event.preventDefault();
+  if (event.type === 'dragover') event.dataTransfer.dropEffect = 'none';
+}
+
+// 목적: 명부의 새 학생 확인 창을 엽니다.
+// 이유: 명부에만 있는 학생은 원장이 확인한 뒤에 더하거나, 이름이 바뀐 학생으로 잇습니다(결정 7).
+// 방법: 다른 창이 열려 있으면 닫고, 새 학생이 없으면 열지 않습니다. 목록을 그린 뒤 엽니다.
+function openNewcomers() {
+  if (!state || !state.register.newStudents.length) return;
+  for (const open of document.querySelectorAll('dialog[open]')) open.close();
+  drawnNewcomersKey = null;
+  openDialog(newcomersDialog, drawNewcomers);
+}
+
+// 목적: 새 학생마다 "새 학생으로 추가", "<이전 이름>의 새 이름", "지금은 추가하지 않음" 중에서 고르는 줄을 그립니다.
+// 이유: 이름이 바뀐 학생을 새 학생으로 더하면 번호, 반, 기록이 끊깁니다(결정 7).
+// 방법: 새 학생 목록이 지난번과 같으면 다시 그리지 않아 고르던 값이 남습니다. 잇기 후보가 있으면 첫 후보를, 없으면 "새 학생으로 추가"를 먼저 골라 둡니다.
+function drawNewcomers() {
+  const list = state.register.newStudents;
+  const key = JSON.stringify(list);
+  if (key === drawnNewcomersKey) return;
+  drawnNewcomersKey = key;
+  newcomersLead.textContent = `명부에 새 학생 ${list.length}명이 확인되었습니다. 추가할까요?`;
+  newcomersList.replaceChildren();
+  for (const s of list) {
+    const item = document.createElement('li');
+    const label = document.createElement('span');
+    label.className = 'grow';
+    label.textContent = `${s.name} (${s.side === '초' ? '초등부' : '중고등부'} ${s.grade})`;
+    const select = document.createElement('select');
+    select.className = 'select';
+    select.dataset.key = s.key;
+    select.setAttribute('aria-label', `${s.name} 처리`);
+    select.append(new Option('새 학생으로 추가', 'add'));
+    for (const id of s.links) select.append(new Option(`${studentName(id)}의 새 이름`, `link:${id}`));
+    select.append(new Option('지금은 추가하지 않음', 'skip'));
+    select.value = s.links.length ? `link:${s.links[0]}` : 'add';
+    item.append(label, select);
+    newcomersList.append(item);
+  }
+}
+
+// 목적: 새 학생 확인 창에서 고른 대로 서버에 보냅니다.
+// 이유: 고른 학생만 더하거나 잇고, 고르지 않은 학생은 다음에 다시 묻습니다(결정 7).
+// 방법: 줄마다 add 키 목록과 link { key, id } 목록을 모아 /api/register/students로 보냅니다. 같은 학생을 두 이름에 이으면 보내지 않고 알립니다. 결과를 토스트로 알리고 창을 닫습니다.
+async function applyNewcomers() {
+  const add = [];
+  const link = [];
+  for (const select of newcomersList.querySelectorAll('select')) {
+    if (select.value === 'add') add.push(select.dataset.key);
+    else if (select.value.startsWith('link:')) link.push({ key: select.dataset.key, id: Number(select.value.slice(5)) });
+  }
+  if (new Set(link.map((l) => l.id)).size !== link.length) {
+    showToast('한 학생을 두 이름에 이을 수 없어요. 다시 골라 주세요.', 4000, 'error');
+    return;
+  }
+  if (add.length + link.length > 0) {
+    if (!(await act('/api/register/students', { add, link }))) return;
+    const done = [add.length ? `${add.length}명을 추가` : '', link.length ? `${link.length}명의 이름을 바꿨` : ''].filter(Boolean).join('하고 ');
+    showToast(`${done}${link.length ? '어요.' : '했어요.'}`, 4000, 'info');
+  }
+  newcomersDialog.close();
+}
+
+// 목적: 학원 명부에 줄이 없는 학생들의 부와 학년을 고르는 창을 엽니다.
+// 이유: 현황판에서 추가한 학생과 명부에 없는 재원생은 고른 부와 학년의 순서 자리에 들어갑니다(결정 8).
+// 방법: 열 학생이 없으면 열지 않습니다. 다른 창이 열려 있으면 닫고, 학생마다 이름과 학년 고르기 칸을 그린 뒤 엽니다. 학년은 초등부와 중고등부로 묶어 보입니다.
+function openPlace(ids) {
+  placeIds = ids.filter((id) => state.students.some((s) => s.id === id && !s.left));
+  if (!placeIds.length) return;
+  for (const open of document.querySelectorAll('dialog[open]')) open.close();
+  placeList.replaceChildren();
+  for (const id of placeIds) {
+    const item = document.createElement('li');
+    const label = document.createElement('span');
+    label.className = 'grow';
+    label.textContent = studentName(id);
+    const select = document.createElement('select');
+    select.className = 'select';
+    select.dataset.id = String(id);
+    select.setAttribute('aria-label', `${studentName(id)} 부와 학년`);
+    select.append(new Option('고르기', ''));
+    for (const group of PLACE_GROUPS) {
+      const optgroup = document.createElement('optgroup');
+      optgroup.label = group.label;
+      for (const grade of group.grades) optgroup.append(new Option(grade, `${group.side}:${grade}`));
+      select.append(optgroup);
+    }
+    item.append(label, select);
+    placeList.append(item);
+  }
+  placeDialog.showModal();
+}
+
+// 목적: 고른 부와 학년을 서버에 보냅니다.
+// 이유: 다음 명부 쓰기가 그 자리에 학생 줄을 넣습니다(결정 8).
+// 방법: 고른 학생마다 /api/register/place를 차례로 보냅니다. 하나도 고르지 않았으면 그냥 닫습니다. 실패하면 창을 그대로 둡니다.
+async function applyPlace() {
+  const chosen = [...placeList.querySelectorAll('select')].filter((s) => s.value);
+  for (const select of chosen) {
+    const [side, grade] = select.value.split(':');
+    if (!(await act('/api/register/place', { id: Number(select.dataset.id), side, grade }))) return;
+  }
+  if (chosen.length) showToast('다음에 명부에 쓸 때 학년 순서 자리에 줄을 넣어요.', 4000, 'info');
+  placeDialog.close();
+}
+
 // 목적: 출석 기기 창(주소, QR, 등록 코드, 기기 목록)을 최신 상태로 그립니다.
 // 이유: 등록 코드는 10분 뒤 사라지고, 기기가 등록되면 목록에 바로 나와야 합니다.
 // 방법: 주소가 바뀐 때만 QR을 다시 그립니다. 등록 코드가 열려 있으면 코드와 남은 분을, 기기마다 이름·등록일·이름 수정·등록 취소 버튼을 보여 줍니다. 버튼에는 data-act와 data-id를 둡니다. 기기 목록(id 순서)이 그대로면 줄을 새로 만들지 않고 이름 글자만 바꿉니다. 버튼을 누른 채 있는 사이에 줄을 새로 만들면 누른 버튼과 뗀 버튼이 달라져 브라우저가 click을 보내지 않기 때문입니다(2026-12-11 재현).
@@ -1034,7 +1402,7 @@ function drawQr(url) {
 
 // 목적: 열려 있는 창의 내용을 최신 상태에 맞춥니다.
 // 이유: 폴링으로 반, 퇴원생, 기기 목록이 바뀌면 열린 창에도 보여야 합니다. 입력 중인 창을 다시 그리면 입력이 날아갑니다.
-// 방법: 열린 창마다, 그 안에서 입력칸에 포커스가 없을 때만 다시 그립니다.
+// 방법: 열린 창마다, 그 안에서 입력칸에 포커스가 없을 때만 다시 그립니다. 명단 붙여넣기 창의 학원 명부 자리와 새 학생 확인 창은 명부 상태가 바뀐 때만 다시 그립니다.
 function refreshDialogs() {
   const typing = (dialog) => dialog.contains(document.activeElement)
     && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)
@@ -1043,6 +1411,11 @@ function refreshDialogs() {
   if (classesDialog.open && !typing(classesDialog)) drawClassList();
   if (leftDialog.open) drawLeftList();
   if (devicesDialog.open && !typing(devicesDialog)) drawDevices();
+  if (pasteDialog.open) drawRegister();
+  if (newcomersDialog.open) {
+    if (state.register.newStudents.length) drawNewcomers();
+    else newcomersDialog.close();
+  }
 }
 
 // 목적: 창을 열면서 내용을 먼저 그립니다.
@@ -1112,7 +1485,20 @@ leftListEl.addEventListener('click', (event) => {
   if (button) act('/api/return', { id: Number(button.dataset.id) });
 });
 
-document.getElementById('open-paste').addEventListener('click', () => openDialog(pasteDialog, () => {}));
+document.getElementById('open-paste').addEventListener('click', openPaste);
+document.getElementById('register-pick').addEventListener('click', () => act('/api/register/pick', {}));
+registerStatusEl.addEventListener('click', onRegisterClick);
+registerDrop.addEventListener('dragover', (event) => {
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+  registerDrop.classList.add('over');
+});
+registerDrop.addEventListener('dragleave', () => registerDrop.classList.remove('over'));
+registerDrop.addEventListener('drop', onRegisterDrop);
+document.addEventListener('dragover', blockStrayDrop);
+document.addEventListener('drop', blockStrayDrop);
+document.getElementById('newcomers-apply').addEventListener('click', applyNewcomers);
+document.getElementById('place-apply').addEventListener('click', applyPlace);
 document.getElementById('paste-check').addEventListener('click', checkPaste);
 pasteApplyBtn.addEventListener('click', applyPaste);
 pasteBox.addEventListener('input', () => {

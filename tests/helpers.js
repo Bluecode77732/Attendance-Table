@@ -476,7 +476,35 @@ function fakeRegisterParts(options = {}) {
   ];
 }
 
+// 명부 경로와 현황판 시험이 함께 쓰는 날짜. 이날 블록의 가온 칸을 원장이 고쳐 둔 상태로 시작합니다
+const FIXTURE_DATE = '2026-12-14';
+
+// 목적: 가짜 명부를 이미 첨부한 data.json과 그 명부를 폴더에 만듭니다. 켜서 한 번 쓰면 현황판이 알릴 것이 모두 생깁니다.
+// 이유: 명부 경로 시험(register-api)과 현황판 시험(pages)이 같은 상황(충돌 칸, 줄을 정할 수 없는 학생, 새 학생, 줄 없는 학생)에서 시작해야 합니다.
+// 방법: 명부는 dir/명부/학원 명부.xlsx입니다. 2026-12-14 블록에 나래가 같은 부·학년에 둘(줄을 정할 수 없음), 가온 칸은 15:10/17:00(원장이 고침), 오른쪽 부에 아라(H2)가 있습니다. 12-11 블록에는 아라 자리에 아름(H2)이 있어 아라의 이름 잇기 후보가 됩니다. 명단은 1 가온, 2 나래, 3 다솜, 4 바다, 5 아름, 6 여름(어느 블록에도 없음)이고, 가온의 기록은 15:02/17:00, 기준값은 15:00/17:00이라 둘 다 고친 칸(conflict)입니다. since는 2026-01-01이라 시험하는 날의 기록도 밀린 칸이 됩니다.
+function registerFixture(dir) {
+  const folder = path.join(dir, '명부');
+  fs.mkdirSync(folder, { recursive: true });
+  const register = path.join(folder, '학원 명부.xlsx');
+  const left = [['G1', '가온'], ['G3', '나래'], ['G3', '나래'], ['G5', '다솜']];
+  fs.writeFileSync(register, storedZip(fakeRegisterParts({
+    blocks: [
+      { date: FIXTURE_DATE, left, right: [['M1', '바다', '새솔중'], ['H2', '아라', '푸른고']], leftTimes: ['15:10\n17:00'] },
+      { date: '2026-12-11', left, right: [['M1', '바다', '새솔중'], ['H2', '아름', '푸른고']] },
+    ],
+  })));
+  const names = ['가온', '나래', '다솜', '바다', '아름', '여름'];
+  const students = names.map((name, i) => ({ id: i + 1, name, phone: null, classIds: [], leftOn: null }));
+  const dataFile = path.join(dir, 'data.json');
+  fs.writeFileSync(dataFile, JSON.stringify({
+    version: 4, academyName: '', classes: [], nextClassId: 1, students, nextId: students.length + 1, devices: [], nextDeviceId: 1,
+    records: { [FIXTURE_DATE]: { 1: [{ in: '15:02', out: '17:00' }], 2: [{ in: '16:00', out: '18:00' }] } },
+    register: { path: register, since: '2026-01-01', pending: { [FIXTURE_DATE]: { 1: [{ in: '15:00', out: '17:00' }], 2: [] } } },
+  }));
+  return { dataFile, register };
+}
+
 module.exports = {
   ROOT, makeTempDir, removeDir, setClock, startServer, request, clients, lanAddress, pairDevice, fakeRoster, groupByLast4, readXlsx, sheetRows,
-  storedZip, FAKE_REGISTER, fakeRegisterParts,
+  storedZip, FAKE_REGISTER, fakeRegisterParts, FIXTURE_DATE, registerFixture,
 };

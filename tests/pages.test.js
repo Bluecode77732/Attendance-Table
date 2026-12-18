@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4, pairDevice, readXlsx, sheetRows } = require('./helpers');
+const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4, pairDevice, readXlsx, sheetRows, registerFixture } = require('./helpers');
 
 const BROWSERS = [
   process.env.CHROME_PATH,
@@ -984,6 +984,182 @@ describe('화면 — 60명', { skip: BROWSER ? false : 'Chrome이나 Edge가 없
   });
 });
 
+// 학원 명부 연동의 현황판(ACADEMY-REGISTER §9, 5단계 후반). 파일 선택 창이 뜨는 동작(파일 고르기, 못 찾는 파일 놓기)은 실제 창을 띄우므로 하지 않습니다.
+describe('화면 — 학원 명부', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
+  let sandbox;
+  let register;
+  let server;
+  let api;
+  let browser;
+  let profileDir;
+  let board;
+  const errors = [];
+
+  before(async () => {
+    sandbox = makeTempDir();
+    ({ register } = registerFixture(sandbox));
+    server = await startServer({ dataFile: path.join(sandbox, 'data.json') });
+    api = clients(server.port);
+    for (let i = 0; i < 50 && !(await api.teacher('/api/state')).json.register.newStudents.length; i++) await wait(100);
+    profileDir = makeTempDir();
+    browser = await startBrowser(profileDir);
+    board = await openTab(browser.port, `http://localhost:${server.port}/`, { width: 1920, height: 1080, mobile: false }, errors);
+    await wait(1000);
+  });
+
+  after(async () => {
+    board?.close();
+    if (browser) {
+      browser.child.kill();
+      await wait(500);
+    }
+    await server?.stop();
+    removeDir(sandbox);
+    try {
+      removeDir(profileDir);
+    } catch {
+      // 브라우저가 프로필 파일을 늦게 놓을 때가 있습니다. 임시 폴더라 남아도 해가 없습니다.
+    }
+  });
+
+  const notices = () => board.evaluate(`[...document.querySelectorAll('#notices .notice')].map((n) => ({ text: n.querySelector('p').textContent, buttons: [...n.querySelectorAll('button')].map((b) => b.textContent), ok: n.classList.contains('ok') && !!n.querySelector('.check') }))`);
+  const status = () => board.evaluate(`document.getElementById('register-status').textContent`);
+  const clickIn = (selector, text) => board.evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => b.textContent === ${JSON.stringify(text)}).click()`);
+  const toast = () => board.evaluate(`document.getElementById('toast').textContent`);
+  const closeNotices = () => board.evaluate(`document.querySelectorAll('#notices .notice').forEach((n) => n.remove())`);
+
+  it('현황판을 열면 시각이 다른 칸, 줄을 정할 수 없는 학생, 새 학생, 줄 없는 학생을 알려요', async () => {
+    const shown = await notices();
+    assert.deepEqual(shown.map((n) => n.text), [
+      "기록 화면과 학원 명부의 시각이 다른 칸이 1개 있어요(가온 12월 14일). '명단 붙여넣기'의 학원 명부에서 맞는 시각을 골라 주세요.",
+      '학원 명부에서 학생 줄을 정할 수 없는 학생이 1명 있어요(나래). 같은 부에 같은 이름이 있으면 이름 뒤에 (초3)처럼 학년을 붙이고, 이미 붙였다면 학년 칸과 맞게 고쳐 주세요. 그동안 이 학생의 시각은 명부에 쓰지 않아요.',
+      '명부에 새 학생 1명이 확인되었습니다. 추가할까요?',
+      '명부에 줄이 없는 학생이 2명 있어요. 부와 학년을 골라 주세요.',
+    ]);
+    assert.deepEqual(shown.map((n) => n.buttons), [['시각 고르기', '닫기'], ['닫기'], ['확인하기', '닫기'], ['고르기', '닫기']]);
+    await wait(2500);
+    assert.equal((await notices()).length, 4, '폴링마다 같은 알림을 다시 띄우지 않아요');
+  });
+
+  it('"시각 고르기"는 명단 붙여넣기 창의 학원 명부 자리를 열고, "명부 시각으로"는 기록을 명부 칸으로 고쳐요', async () => {
+    await board.evaluate(`[...document.querySelectorAll('#notices .notice button')].find((b) => b.textContent === '시각 고르기').click()`);
+    assert.equal(await board.evaluate(`document.getElementById('paste-dialog').open`), true);
+    const text = await status();
+    assert.ok(text.includes('첨부한 파일: 학원 명부.xlsx'), text);
+    assert.ok(text.includes('가온 12월 14일: 출석부 15:02, 17:00 / 명부 15:10, 17:00'), text);
+    assert.ok(!text.includes(path.dirname(register)), '경로는 보이지 않아요');
+    await clickIn('#register-status button', '명부 시각으로');
+    await wait(1500);
+    const records = (await api.teacher('/api/records?month=2026-12')).json;
+    assert.deepEqual(records.days['2026-12-14'][1], [{ in: '15:10', out: '17:00' }]);
+    assert.ok(!(await status()).includes('시각이 다른 칸'));
+    await closeNotices();
+  });
+
+  it('새 학생 확인 창에서 이름이 바뀐 학생으로 이어요', async () => {
+    await clickIn('#register-status button', '확인하기');
+    assert.equal(await board.evaluate(`document.getElementById('newcomers-dialog').open`), true);
+    assert.equal(await board.evaluate(`document.getElementById('newcomers-lead').textContent`), '명부에 새 학생 1명이 확인되었습니다. 추가할까요?');
+    const options = await board.evaluate(`[...document.querySelectorAll('#newcomers-list option')].map((o) => o.textContent)`);
+    assert.deepEqual(options, ['새 학생으로 추가', '아름의 새 이름', '지금은 추가하지 않음']);
+    assert.equal(await board.evaluate(`document.querySelector('#newcomers-list select').value`), 'link:5', '잇기 후보가 있으면 먼저 골라 둬요');
+    await board.evaluate(`document.getElementById('newcomers-apply').click()`);
+    await wait(800);
+    assert.equal(await board.evaluate(`document.getElementById('newcomers-dialog').open`), false);
+    assert.equal(await toast(), '1명의 이름을 바꿨어요.');
+    const state = (await api.teacher('/api/state')).json;
+    assert.equal(state.students.find((s) => s.id === 5).name, '아라');
+    assert.deepEqual(state.register.newStudents, []);
+    assert.deepEqual(state.register.unplaced, [6]);
+  });
+
+  it('줄 없는 학생의 부와 학년을 고르고, 현황판에서 추가한 학생도 이름을 마치면 물어요', async () => {
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    await clickIn('#register-status button', '부·학년 고르기');
+    assert.equal(await board.evaluate(`document.getElementById('place-dialog').open`), true);
+    assert.deepEqual(await board.evaluate(`[...document.querySelectorAll('#place-list li span')].map((s) => s.textContent)`), ['여름']);
+    assert.deepEqual(await board.evaluate(`[...document.querySelectorAll('#place-list optgroup')].map((g) => g.label + ':' + [...g.children].map((o) => o.textContent).join(','))`),
+      ['초등부:초1,초2,초3,초4,초5,초6', '중고등부:중1,중2,중3,고1,고2,고3']);
+    await board.evaluate(`document.querySelector('#place-list select').value = '초:초3'; document.getElementById('place-apply').click()`);
+    await wait(800);
+    assert.equal(await board.evaluate(`document.getElementById('place-dialog').open`), false);
+    assert.deepEqual((await api.teacher('/api/state')).json.register.unplaced, []);
+
+    await board.evaluate(`document.querySelector('.cell.add .toggle').click()`);
+    await wait(800);
+    await board.evaluate(`document.querySelector('.name-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await wait(300);
+    assert.equal(await board.evaluate(`document.getElementById('place-dialog').open`), true, '추가한 학생의 부와 학년을 물어요');
+    assert.deepEqual(await board.evaluate(`[...document.querySelectorAll('#place-list li span')].map((s) => s.textContent)`), ['학생 7']);
+    await board.evaluate(`document.querySelector('#place-dialog [data-close]').click()`);
+  });
+
+  it('명부를 쓰지 못하면 이유를 알리고, 다시 쓰면 초록 체크와 함께 성공을 알려요', async () => {
+    await closeNotices();
+    fs.renameSync(register, `${register}.moved`);
+    await api.teacher('/api/toggle', { id: 1 });
+    await api.teacher('/api/toggle', { id: 1 });
+    await wait(2500);
+    let shown = await notices();
+    assert.ok(shown.some((n) => /^학원 명부 파일을 찾을 수 없거나 바꿀 수 없어요\(\d{2}:\d{2}부터\)\. /.test(n.text)), JSON.stringify(shown.map((n) => n.text)));
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    assert.match(await status(), /학원 명부 파일을 찾을 수 없거나/, '명단 붙여넣기 창에도 보여요');
+    await board.evaluate(`document.querySelector('#paste-dialog [data-close]').click()`);
+    await closeNotices();
+    fs.renameSync(`${register}.moved`, register);
+    await api.teacher('/api/toggle', { id: 1 });
+    await api.teacher('/api/toggle', { id: 1 });
+    await wait(2500);
+    shown = await notices();
+    const success = shown.find((n) => n.text.startsWith('학원 명부에 기록을 썼어요('));
+    assert.ok(success, JSON.stringify(shown.map((n) => n.text)));
+    assert.equal(success.ok, true);
+    assert.equal(shown.filter((n) => /찾을 수 없거나/.test(n.text)).length, 0, '실패가 풀린 뒤에는 다시 뜨지 않아요');
+    await closeNotices();
+  });
+
+  it('첨부 자리에 놓은 파일을 찾아 승인을 받은 뒤 첨부하고, 자리 밖에 놓은 파일은 열지 않아요', async () => {
+    const copy = path.join(path.dirname(register), '끌기 시험.xlsx');
+    fs.copyFileSync(register, copy);
+    const time = new Date('2026-12-15T10:00:00');
+    fs.utimesSync(copy, time, time);
+    const stats = fs.statSync(copy);
+    const dropOn = (selector) => `{
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(${stats.size})], '끌기 시험.xlsx', { lastModified: ${stats.mtimeMs} }));
+      const ev = new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true });
+      document.querySelector(${JSON.stringify(selector)}).dispatchEvent(ev);
+      ev.defaultPrevented;
+    }`;
+    const over = `{
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'a.xlsx'));
+      const ev = new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true });
+      document.getElementById('grid').dispatchEvent(ev);
+      [ev.defaultPrevented, dt.dropEffect];
+    }`;
+    assert.equal(await board.evaluate(dropOn('#grid')), true, '자리 밖에 놓은 파일은 브라우저가 열지 않아요');
+    assert.deepEqual(await board.evaluate(over), [true, 'none']);
+    assert.equal(await board.evaluate(`location.pathname`), '/');
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    assert.equal(await board.evaluate(dropOn('#register-drop')), true);
+    await wait(1500);
+    const text = await status();
+    assert.ok(text.includes('이 파일을 첨부할까요?'), text);
+    assert.ok(text.includes('끌기 시험.xlsx (명부, 2026-12-15 10:00 수정)'), text);
+    assert.ok(text.includes('날짜 일지'), text);
+    assert.equal((await api.teacher('/api/state')).json.register.file, '학원 명부.xlsx', '승인하기 전에는 그대로예요');
+    await clickIn('#register-status button', '첨부하기');
+    await wait(800);
+    assert.equal(await toast(), '학원 명부를 첨부했어요.');
+    assert.equal((await api.teacher('/api/state')).json.register.file, '끌기 시험.xlsx');
+    assert.ok((await status()).includes('첨부한 파일: 끌기 시험.xlsx'));
+  });
+
+  it('화면에 스크립트 오류가 없어요', () => {
+    assert.deepEqual(errors, []);
+  });
+});
 
 describe('화면 — 브라우저를 닫으면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
   let server;

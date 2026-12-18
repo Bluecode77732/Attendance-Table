@@ -192,6 +192,8 @@ describe('저장', () => {
       fs.writeFileSync(dataFile, JSON.stringify({ ...body, register: bad }));
       server = await start({ dataFile });
       assert.match(server.log(), /명부 연결 정보가 올바르지 않아/);
+      assert.match(server.log(), /명부 연결을 비우기 전 파일은 backup 폴더에 data-before-upgrade-\d+\.json로 남겨요/);
+      assert.doesNotMatch(server.log(), /새 형식으로 바꿨/, '형식을 바꾼 것이 아니라 명부 연결만 비웠어요');
       const state = (await clients(server.port).teacher('/api/state')).json;
       assert.deepEqual(state.students.map((s) => s.name), ['가나다'], '명단은 그대로');
       await settle();

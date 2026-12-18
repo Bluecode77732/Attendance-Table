@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { PORT, REGISTER_SHUTDOWN_MS } from './lib/config.ts';
 import { openStore, flush } from './lib/store.ts';
 import { flushRegister, startSync } from './lib/sync.ts';
+import { closePicker } from './lib/filepick.ts';
 import { lanAddresses, isLocalAddress } from './lib/network.ts';
 import { onRequest } from './lib/http.ts';
 import { onAllPagesClosed } from './lib/teacher.ts';
@@ -68,9 +69,10 @@ server.listen(PORT, '0.0.0.0', () => {
 
 // 목적: 종료 신호(Ctrl+C, 검은 창 닫기)를 받거나 교사 화면이 모두 닫히면(DEC-16) 쓰던 저장을 마치고 끕니다.
 // 이유: 마지막 출석 체크가 파일에 쓰이기 전에 프로세스가 죽으면 그 기록을 잃습니다. Windows에서 검은 창을 닫으면 SIGHUP이 오고, 받는 곳이 없으면 저장 큐를 기다리지 않고 바로 끝납니다(2026-11-09 재현).
-// 방법: 새 연결을 닫고, 명부에 밀린 칸이 있으면 REGISTER_SHUTDOWN_MS 안에서 한 번 쓴 뒤(못 쓰면 다음 시작에 씁니다, ACADEMY-REGISTER 결정 18), 진행 중인 저장 큐가 비면 종료합니다. 창을 닫은 경우 Windows는 10초쯤 뒤 프로세스를 강제로 끝내므로 그 안에 마칩니다.
+// 방법: 새 연결을 닫고, 열려 있는 명부 파일 선택 창을 닫고, 명부에 밀린 칸이 있으면 REGISTER_SHUTDOWN_MS 안에서 한 번 쓴 뒤(못 쓰면 다음 시작에 씁니다, ACADEMY-REGISTER 결정 18), 진행 중인 저장 큐가 비면 종료합니다. 창을 닫은 경우 Windows는 10초쯤 뒤 프로세스를 강제로 끝내므로 그 안에 마칩니다.
 function shutdown(): void {
   server.close();
+  closePicker();
   flushRegister(REGISTER_SHUTDOWN_MS).finally(() => flush().finally(() => process.exit(0)));
 }
 process.on('SIGINT', shutdown);

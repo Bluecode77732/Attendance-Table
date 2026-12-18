@@ -18,29 +18,29 @@ let fileMark: string | null = null; // 출석부가 마지막으로 읽거나 �
 
 // 목적: 저장된 데이터를 읽어 옵니다. 없으면 빈 명단, 예전 형식이면 새 형식으로 바꾸고, 깨졌으면 파일을 보존한 채 빈 명단으로 시작합니다.
 // 이유: 첫 실행이나 파일 손상에도 서버는 떠야 하고, 손상된 기록을 조용히 덮어써서 잃으면 안 됩니다(DEC-06, DEC-11).
-// 방법: JSON 파싱 후 지금 형식(버전 4) → 명부 칸만 틀린 버전 4(그 칸만 null로) → 버전 3(upgradeV3) → 버전 2(upgradeV2 뒤 upgradeV3) → 버전 1(upgradeV1) 순서로 봅니다. 모두 아니면 data.json.broken-<시각>으로 옮기고 경고합니다. 명부 칸은 원본이 아닌 바깥 파일의 연결 정보라, 그것 때문에 명단을 broken으로 옮기지 않습니다(2026-12-17 개발자 승인).
-function loadDb(): { data: Db; upgraded: boolean } {
+// 방법: JSON 파싱 후 지금 형식(버전 4) → 명부 칸만 틀린 버전 4(그 칸만 null로) → 버전 3(upgradeV3) → 버전 2(upgradeV2 뒤 upgradeV3) → 버전 1(upgradeV1) 순서로 봅니다. 모두 아니면 data.json.broken-<시각>으로 옮기고 경고합니다. 명부 칸은 원본이 아닌 바깥 파일의 연결 정보라, 그것 때문에 명단을 broken으로 옮기지 않습니다(2026-12-17 개발자 승인). change는 무엇을 바꿨는지(형식을 올림, 명부 연결만 비움)이고, openStore가 그에 맞는 안내를 찍습니다(2026-12-18 개발자 승인).
+function loadDb(): { data: Db; change: 'format' | 'register' | null } {
   let raw: string;
   try {
     raw = fs.readFileSync(DATA_FILE, 'utf8');
   } catch (e) {
     const err = e as NodeJS.ErrnoException;
     if (err.code !== 'ENOENT') console.warn('데이터 파일을 읽지 못해 새로 시작합니다.', err.message);
-    return { data: defaultDb(), upgraded: false };
+    return { data: defaultDb(), change: null };
   }
   try {
     const data: unknown = JSON.parse(raw);
-    if (isValidDb(data)) return { data, upgraded: false };
+    if (isValidDb(data)) return { data, change: null };
     if (isPlainObject(data) && data.version === DATA_VERSION) {
       const reset = { ...data, register: null };
       if (isValidDb(reset)) {
         console.warn('명부 연결 정보가 올바르지 않아 비웠습니다. 명단과 기록은 그대로입니다. 현황판에서 명부를 다시 첨부해 주세요.');
-        return { data: reset, upgraded: true };
+        return { data: reset, change: 'register' };
       }
     }
-    if (isValidV3(data)) return { data: upgradeV3(data), upgraded: true };
-    if (isValidV2(data)) return { data: upgradeV3(upgradeV2(data)), upgraded: true };
-    if (isValidV1(data)) return { data: upgradeV1(data), upgraded: true };
+    if (isValidV3(data)) return { data: upgradeV3(data), change: 'format' };
+    if (isValidV2(data)) return { data: upgradeV3(upgradeV2(data)), change: 'format' };
+    if (isValidV1(data)) return { data: upgradeV1(data), change: 'format' };
     throw new Error('형식이 올바르지 않습니다');
   } catch (e) {
     const broken = `${DATA_FILE}.broken-${Date.now()}`;
@@ -50,7 +50,7 @@ function loadDb(): { data: Db; upgraded: boolean } {
     } catch (renameError) {
       console.warn('손상된 데이터 파일을 옮기지 못했습니다.', (renameError as Error).message);
     }
-    return { data: defaultDb(), upgraded: false };
+    return { data: defaultDb(), change: null };
   }
 }
 
@@ -219,21 +219,26 @@ function hasUniqueIds(list: unknown[], nextId: unknown, check: (item: Record<str
   return true;
 }
 
-// 목적: 서버를 시작할 때 data.json을 한 번 읽어 메모리에 올립니다. 예전 형식이면 원래 파일을 백업 폴더에 따로 남기고, 바꿔서 한 번 저장합니다.
+// 목적: 서버를 시작할 때 data.json을 한 번 읽어 메모리에 올립니다. 예전 형식이거나 명부 연결만 비웠으면 원래 파일을 백업 폴더에 따로 남기고, 바꿔서 한 번 저장합니다.
 // 이유: 데이터는 시작할 때 한 번만 읽고, 실행 중에는 메모리의 데이터가 기준입니다(DEC-06). 그날 백업이 이미 있으면 매일 백업은 업그레이드 직전 파일을 남기지 못합니다(ROADMAP §3). 파일을 불러오기만 해서는 읽지 않아야 시험에서 따로 쓸 수 있습니다.
-// 방법: loadDb 결과를 db에 두고 지금 파일의 표시(markOf)를 기억합니다. 업그레이드했으면 원래 파일을 backup/data-before-upgrade-<시각>.json으로 복사한 뒤 persist합니다. 이 이름은 BACKUP_NAME_RE에 맞지 않아 30개 정리에서 지워지지 않습니다. 시작 전이라 동기 fs를 씁니다.
+// 방법: loadDb 결과를 db에 두고 지금 파일의 표시(markOf)를 기억합니다. 형식을 올렸거나 명부 연결만 비웠으면 원래 파일을 backup/data-before-upgrade-<시각>.json으로 복사하고 무엇을 바꿨는지에 맞게 알린 뒤 persist합니다. 이 이름은 BACKUP_NAME_RE에 맞지 않아 30개 정리에서 지워지지 않습니다. 시작 전이라 동기 fs를 씁니다.
 export function openStore(): void {
   const loaded = loadDb();
   db = loaded.data;
   fileMark = markOf(fs.statSync(DATA_FILE, { throwIfNoEntry: false }));
-  if (loaded.upgraded) {
+  if (loaded.change) {
     const kept = path.join(BACKUP_DIR, `data-before-upgrade-${Date.now()}.json`);
+    const register = loaded.change === 'register';
     try {
       fs.mkdirSync(BACKUP_DIR, { recursive: true });
       fs.copyFileSync(DATA_FILE, kept, fs.constants.COPYFILE_EXCL);
-      console.log(`예전 형식의 데이터 파일을 새 형식으로 바꿨어요. 원래 파일은 backup 폴더에 ${path.basename(kept)}로 남겨요.`);
+      console.log(register
+        ? `명부 연결을 비우기 전 파일은 backup 폴더에 ${path.basename(kept)}로 남겨요.`
+        : `예전 형식의 데이터 파일을 새 형식으로 바꿨어요. 원래 파일은 backup 폴더에 ${path.basename(kept)}로 남겨요.`);
     } catch (e) {
-      console.warn('예전 형식의 데이터 파일을 새 형식으로 바꿨지만, 원래 파일을 backup 폴더에 남기지 못했습니다.', (e as Error).message);
+      console.warn(register
+        ? '명부 연결을 비웠지만, 비우기 전 파일을 backup 폴더에 남기지 못했습니다.'
+        : '예전 형식의 데이터 파일을 새 형식으로 바꿨지만, 원래 파일을 backup 폴더에 남기지 못했습니다.', (e as Error).message);
     }
     persist();
   }

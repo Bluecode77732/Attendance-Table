@@ -50,6 +50,9 @@ export const REGISTER_BACKUP_KEEP = 8; // 주 1회 명부 백업을 이만큼 �
 export const REGISTER_BACKUP_LAST = '명부-직전.xlsx'; // 쓰기 직전마다 덮어쓰는 백업(결정 19)
 export const REGISTER_BACKUP_NAME_RE = /^명부-\d{4}-\d{2}-\d{2}\.xlsx$/; // 주 1회 백업 이름. data-*.json 정리(BACKUP_NAME_RE)와 겹치지 않습니다
 export const REGISTER_TMP_SUFFIX = '.출석부-임시'; // 명부와 같은 폴더에 쓴 뒤 rename하는 임시 파일(2026-12-17 질문 1)
+export const REGISTER_FOLDERS_TIMEOUT_MS = 10_000; // 바탕 화면 등의 위치를 묻는 PowerShell이 이보다 늦으면 사용자 폴더 아래 기본 이름을 씁니다
+export const REGISTER_MTIME_SLACK_MS = 2; // 브라우저가 알려 주는 수정 시각은 ms 단위로 잘려 있어 이만큼 차이는 같은 시각으로 봅니다(결정 22)
+export const FILE_NAME_BAD_RE = /[\\/:*?"<>|\u0000-\u001f\u007f]/; // 끌어다 놓은 파일 이름에 있으면 안 되는 글자(폴더 구분자, Windows가 막는 글자, 제어 문자)
 export const ZIP_ENTRY_MAX = 32_000_000; // 바깥 zip(학원 명부)의 항목 하나를 풀 수 있는 최대 크기. 지금 명부 전체가 약 49KB이고, 손상된 파일이 메모리를 다 쓰지 않게 막습니다
 export const BODY_MAX = 64_000; // 500명 한 번 붙여넣기(반 이름이 길면 약 40KB)가 들어가는 크기. 끝없는 요청에 메모리가 바닥나지 않게 상한은 둡니다
 
