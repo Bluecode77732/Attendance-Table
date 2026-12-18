@@ -205,6 +205,66 @@ describe('명부 쓰기', () => {
     assert.deepEqual(store.getDb().records[D][2], visits('14:55'));
   });
 
+  it('첨부한 날 원장이 등원만 적은 칸은 앱의 하원 시각을 이어 붙여요(2026-12-19 결함 1)', async () => {
+    await fresh();
+    records.advanceVisit(student(2), at(D, 15, 0), true);
+    await sync.requestWrite();
+    await ownerTypes(D, '가온', '15:00');
+    records.advanceVisit(student(1), at(D, 15, 2), true);
+    records.advanceVisit(student(1), at(D, 17, 0), true);
+    sync.attachRegister(REGISTER, at(D, 17, 30));
+    assert.equal(pending()[D][1], null);
+    await sync.requestWrite();
+    assert.equal(await timeText(D, '가온'), '15:00\n17:00');
+    assert.deepEqual(store.getDb().records[D][1], visits('15:00', '17:00'), '하원 시각을 잃지 않아요');
+    assert.deepEqual(pending(), {});
+  });
+
+  it('앱이 쓴 오전 시각을 다음 날 다시 읽어도 오후로 바꾸지 않아요(2026-12-19 결함 2)', async () => {
+    await fresh();
+    records.advanceVisit(student(1), at(D, 9, 30), true);
+    records.advanceVisit(student(1), at(D, 12, 0), true);
+    await sync.requestWrite();
+    assert.equal(await timeText(D, '가온'), '09:30\n12:00');
+    records.editRecords(D, 1, visits('09:30', '12:10'));
+    await sync.requestWrite();
+    assert.deepEqual(sync.registerStatus().cells, []);
+    assert.equal(await timeText(D, '가온'), '09:30\n12:10');
+    assert.deepEqual(pending(), {});
+  });
+
+  it('지난 날짜 블록에 줄이 없는 학생의 칸은 쓰지 않고 row로 알려요(2026-12-19 결함 3)', async () => {
+    await fresh({ names: [...NAMES, '여름'], since: '2026-12-14' });
+    records.advanceVisit(student(11), at(D, 15, 0), true);
+    sync.setPlacement(11, '초', 'G3');
+    await sync.requestWrite();
+    assert.equal(await timeText(D, '여름'), '15:00', '가장 최근 블록에는 줄이 생겨요');
+    records.editRecords('2026-12-14', 11, visits('15:00', '17:00'));
+    await sync.requestWrite();
+    const status = sync.registerStatus();
+    assert.deepEqual(status.cells, [{ date: '2026-12-14', id: 11, reason: 'row' }]);
+    assert.deepEqual(status.unplaced, []);
+    assert.deepEqual(pending()['2026-12-14'][11], [], '알린 칸은 밀린 채로 남아요');
+    assert.deepEqual(store.getDb().records['2026-12-14'][11], visits('15:00', '17:00'), '기록은 그대로예요');
+  });
+
+  it('가장 최근 블록에도 줄이 없는 학생은 row가 아니라 unplaced로 알리고, 부·학년을 고르면 지난 날짜 블록에도 줄을 넣어요', async () => {
+    await fresh({ names: [...NAMES, '여름'], since: '2026-12-14' });
+    records.advanceVisit(student(1), at(D, 15, 0), true);
+    records.editRecords('2026-12-14', 11, visits('15:00', '17:00'));
+    await sync.requestWrite();
+    let status = sync.registerStatus();
+    assert.deepEqual(status.cells, []);
+    assert.deepEqual(status.unplaced, [11]);
+    sync.setPlacement(11, '초', 'G3');
+    await sync.requestWrite();
+    status = sync.registerStatus();
+    assert.equal(await timeText('2026-12-14', '여름'), '15:00\n17:00');
+    assert.deepEqual(status.cells, []);
+    assert.deepEqual(status.unplaced, []);
+    assert.deepEqual(pending(), {});
+  });
+
   it('기록 화면에서 고친 시각은 명부에 써요', async () => {
     await fresh();
     records.advanceVisit(student(1), at(D, 15, 0), true);

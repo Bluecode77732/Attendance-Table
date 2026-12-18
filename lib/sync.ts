@@ -344,7 +344,7 @@ async function markOf(file: string): Promise<string> {
 
 // 목적: 밀린 칸마다 할 일을 정하고, 명부 통합 문서(메모리)를 고칩니다. await가 없어 기록을 읽는 동안 바뀌지 않습니다.
 // 이유: 날짜 블록 만들기, 고른 자리 넣기, 칸 비교를 한자리에서 해야 쓰는 동안 기록이 바뀐 칸을 가려낼 수 있습니다(Never Do 2).
-// 방법: 날짜 순서로 ensureBlock 뒤 고른 자리(placements)를 그 부의 학년 표기로(gradeInStyle) 넣고 matchBlock으로 짝짓습니다. 짝이 있으면 readTimes와 planCell로 keep·write·check를 정하고 write면 writeVisits합니다. check 중 conflict는 읽은 명부 칸을 함께 남깁니다. 줄이 없는 재원생은 unplaced, 줄 문제(이름 중복, 학년 표시)는 cells의 name, 퇴원생이나 지운 학생은 밀린 칸을 버립니다. 블록을 만들 수 없으면 layout으로 알리고 null입니다. 마지막에 가장 최근 블록으로 새 학생과 unplaced를 다시 셉니다.
+// 방법: 날짜 순서로 ensureBlock 뒤 고른 자리(placements)를 그 부의 학년 표기로(gradeInStyle) 넣고 matchBlock으로 짝짓습니다. 짝이 있으면 readTimes와 planCell로 keep·write·check를 정하고 write면 writeVisits합니다. check 중 conflict는 읽은 명부 칸을 함께 남깁니다. 줄 문제(이름 중복, 학년 표시)는 cells의 name, 퇴원생이나 지운 학생은 밀린 칸을 버립니다. 그 날짜 블록에 줄이 없는 재원생은 쓰지 않고, 가장 최근 블록에도 줄이 없으면 unplaced로, 가장 최근 블록에는 줄이 있으면(지난 날짜에만 없음) cells의 row로 알립니다(2026-12-19 결함 3). 블록을 만들 수 없으면 layout으로 알리고 null입니다. 마지막에 가장 최근 블록으로 새 학생과 unplaced를 다시 셉니다.
 function planWrite(book: Workbook, start: RegisterLayout, pending: Record<string, Record<string, Visit[] | null>>, now: number): { done: Done[]; drop: { date: string; id: number }[]; cells: RegisterStatus['cells']; placed: number[] } | null {
   const db = getDb();
   const students = db.students;
@@ -353,6 +353,7 @@ function planWrite(book: Workbook, start: RegisterLayout, pending: Record<string
   const done: Done[] = [];
   const drop: { date: string; id: number }[] = [];
   const cells: RegisterStatus['cells'] = [];
+  const rowless: { date: string; id: number }[] = []; // 그 날짜 블록에 줄이 없는 재원생의 칸
   const placed = new Set<number>();
   const place = (date: string) => {
     for (const [id, p] of placements) {
@@ -393,7 +394,8 @@ function planWrite(book: Workbook, start: RegisterLayout, pending: Record<string
         continue;
       }
       if (!row) {
-        if (!match.missing.includes(id)) cells.push({ date, id, reason: 'name' });
+        if (match.missing.includes(id)) rowless.push({ date, id });
+        else cells.push({ date, id, reason: 'name' });
         continue;
       }
       const ref = timeRef(block, row);
@@ -422,6 +424,8 @@ function planWrite(book: Workbook, start: RegisterLayout, pending: Record<string
   const check = rosterCheck(book, layout, students);
   status.newStudents = check.newStudents.map((s) => ({ key: `${s.side}:${s.name}`, side: s.side, grade: s.grade, name: s.name, links: s.links }));
   status.unplaced = check.unplaced;
+  // 가장 최근 블록에도 줄이 없는 학생은 unplaced 알림의 부·학년 고르기가 그 날짜 블록에도 줄을 넣으므로 따로 알리지 않습니다
+  for (const r of rowless) if (!check.unplaced.includes(r.id)) cells.push({ ...r, reason: 'row' });
   return { done, drop, cells, placed: [...placed] };
 }
 

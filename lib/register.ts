@@ -99,6 +99,7 @@ const SIDE_SUFFIX_RE = /\s*\((초|중)\)$/;
 const GRADE_SUFFIX_RE = /\((초|중|고)([1-6])\)$/;
 const TEXT_DATE_RE = /^(\d{4})(\s*[./-]\s*)(\d{1,2})(\s*[./-]\s*)(\d{1,2})(?!\d)/; // 2026/12/14 월요일
 const WEEKDAY_RE = /[일월화수목금토](?=요일|\)|\s|$)/;
+const APP_TIME_RE = /^0\d:\d{2}$/; // 앱이 쓰는 1~9시 모양(09:30). 24시간 시각 그대로 읽습니다(2026-12-19 결함 2)
 const WEEKDAYS = '일월화수목금토';
 const DAY_MS = 86_400_000;
 
@@ -524,12 +525,12 @@ export function placeStudent(book: Workbook, layout: RegisterLayout, date: strin
 }
 
 // 목적: 원장이 친 시와 분을 24시간 시각(HH:MM)으로 바꿉니다.
-// 이유: 1~9시는 오후로 읽되, 그 오후가 아직 오지 않았으면 오전으로 읽습니다(결정 5). 기준은 PC 시계입니다.
-// 방법: 1~REGISTER_AFTERNOON_LAST_HOUR시는 12시간을 더한 시각이 블록 날짜의 지금보다 늦으면(블록이 오늘이고 아직 안 왔거나, 앞날의 블록) 그대로, 아니면 오후로 둡니다. 그 밖의 시는 그대로입니다. 시나 분이 범위 밖이면 null입니다.
-function clockTime(hour: number, minute: number, date: string, now: number): string | null {
+// 이유: 1~9시는 오후로 읽되, 그 오후가 아직 오지 않았으면 오전으로 읽습니다(결정 5). 기준은 PC 시계입니다. 앱이 쓴 24시간 시각은 이미 오전과 오후가 정해져 있어 이 규칙을 거치면 오전이 밤에 오후로 바뀝니다(2026-12-19 결함 2).
+// 방법: asWritten이면 시를 그대로 둡니다. 아니면 1~REGISTER_AFTERNOON_LAST_HOUR시는 12시간을 더한 시각이 블록 날짜의 지금보다 늦으면(블록이 오늘이고 아직 안 왔거나, 앞날의 블록) 그대로, 아니면 오후로 둡니다. 그 밖의 시는 그대로입니다. 시나 분이 범위 밖이면 null입니다.
+function clockTime(hour: number, minute: number, date: string, now: number, asWritten = false): string | null {
   if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
   let h = hour;
-  if (hour >= 1 && hour <= REGISTER_AFTERNOON_LAST_HOUR) {
+  if (!asWritten && hour >= 1 && hour <= REGISTER_AFTERNOON_LAST_HOUR) {
     const today = localDate(now);
     const notYet = date > today || (date === today && (hour + 12) * 60 + minute > minutesOf(localTime(now)));
     if (!notYet) h = hour + 12;
@@ -551,14 +552,14 @@ function typedFromDate(serial: number): { hour: number; minute: number } | null 
 
 // 목적: 명부의 시각 칸을 시각 목록으로 읽습니다.
 // 이유: 원장이 고친 칸이 이기므로 쓰기 전에 칸을 읽어 앱 기록과 비교해야 합니다(결정 4).
-// 방법: 빈칸은 빈 목록입니다. 글자는 줄마다 H:MM이나 H-MM 하나를 읽고, 숫자는 0 이상 1 미만이면 엑셀 시각, 정수면 typedFromDate로 읽은 뒤 clockTime을 거칩니다. 시각이 시간 순서가 아니거나 MAX_VISITS_PER_DAY번 방문보다 많으면 읽을 수 없는 값입니다. canonical은 칸이 앱이 쓰는 모양(글자, 한 줄에 HH:MM 하나)과 같은지입니다.
+// 방법: 빈칸은 빈 목록입니다. 글자는 줄마다 H:MM이나 H-MM 하나를 읽고, 숫자는 0 이상 1 미만이면 엑셀 시각, 정수면 typedFromDate로 읽은 뒤 clockTime을 거칩니다. 다만 0을 채운 두 자리 시의 줄(09:30)은 앱이 쓰는 모양이라 24시간 시각 그대로 읽습니다(2026-12-19 결함 2, 개발자). 원장이 같은 모양으로 친 저녁 시각과는 구별할 수 없습니다. 시각이 시간 순서가 아니거나 MAX_VISITS_PER_DAY번 방문보다 많으면 읽을 수 없는 값입니다. canonical은 칸이 앱이 쓰는 모양(글자, 한 줄에 HH:MM 하나)과 같은지입니다.
 export function readTimes(value: CellValue, date: string, now: number): TimeCell {
   let times: (string | null)[];
   if (value.kind === 'empty') return { ok: true, times: [], canonical: true };
   if (value.kind === 'text') {
     times = value.text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
       const m = /^(\d{1,2})\s*[:-]\s*(\d{2})$/.exec(line);
-      return m ? clockTime(Number(m[1]), Number(m[2]), date, now) : null;
+      return m ? clockTime(Number(m[1]), Number(m[2]), date, now, APP_TIME_RE.test(line)) : null;
     });
   } else if (value.kind === 'number' && value.value >= 0 && value.value < 1) {
     const minutes = Math.round(value.value * 1440);
@@ -611,7 +612,7 @@ export function timeRef(block: Block, row: RegisterRow): string {
 
 // 목적: 밀린 칸 하나를 기준값(B), 명부 칸(C), data.json 방문(D)으로 비교해 할 일을 정합니다.
 // 이유: 시각 칸은 원장이 고친 값이 이기고, 교사가 기록 화면에서 고친 시각도 지켜야 합니다(결정 4, 설계 나, §9 "흐름" 5).
-// 방법: C를 읽을 수 없으면 check(unreadable)입니다. C가 D와 같으면 keep(칸이 앱 모양이 아니면 D를 다시 씀)입니다. B가 있고 C가 B와 같거나, B를 모르고 C가 D의 앞부분이면 D를 씁니다. 그 밖은 원장이 고친 것입니다. B를 모르면 C를 가져오고, D가 B로 시작하면 C 뒤에 B 다음에 생긴 시각을 붙입니다. 붙일 때 등원·하원 차례(개수의 홀짝)와 시간 순서가 맞고 MAX_VISITS_PER_DAY를 넘지 않아야 하며, 아니면 check(conflict)입니다. D가 B로 시작하지 않으면(교사와 원장이 둘 다 고침) check(conflict)입니다.
+// 방법: C를 읽을 수 없으면 check(unreadable)입니다. C가 D와 같으면 keep(칸이 앱 모양이 아니면 D를 다시 씀)입니다. B가 있고 C가 B와 같거나, B를 모르고 C가 D의 앞부분이면 D를 씁니다. 그 밖은 원장이 고친 것입니다. B를 모르면(첨부한 날) C가 D보다 짧을 때 C를 D의 앞 시각을 고친 것으로 보고 C 뒤에 D의 나머지 시각을 붙이고(2026-12-19 결함 1), 붙이면 시간 순서가 어긋나면 check(conflict)이며, C가 D보다 짧지 않으면 C를 가져옵니다. D가 B로 시작하면 C 뒤에 B 다음에 생긴 시각을 붙입니다. 붙일 때 등원·하원 차례(개수의 홀짝)와 시간 순서가 맞고 MAX_VISITS_PER_DAY를 넘지 않아야 하며, 아니면 check(conflict)입니다. D가 B로 시작하지 않으면(교사와 원장이 둘 다 고침) check(conflict)입니다.
 export function planCell(baseline: Visit[] | null, cell: TimeCell, current: Visit[]): CellPlan {
   if (!cell.ok) return { action: 'check', reason: 'unreadable' };
   const c = cell.times;
@@ -621,7 +622,12 @@ export function planCell(baseline: Visit[] | null, cell: TimeCell, current: Visi
   if (same(c, d)) return cell.canonical ? { action: 'keep' } : { action: 'write', visits: current, adopt: false };
   const b = baseline === null ? null : visitTimes(baseline);
   if ((b !== null && same(c, b)) || (b === null && startsWith(d, c))) return { action: 'write', visits: current, adopt: false };
-  if (b === null) return { action: 'write', visits: timesToVisits(c), adopt: true };
+  if (b === null) {
+    // C가 비었으면 D의 앞부분이라 위에서 이미 돌아갔으므로, 여기서 C는 시각이 하나 이상입니다
+    const rest = d.slice(c.length);
+    if (rest.length && minutesOf(rest[0]) < minutesOf(c[c.length - 1])) return { action: 'check', reason: 'conflict' };
+    return { action: 'write', visits: timesToVisits([...c, ...rest]), adopt: true };
+  }
   if (!startsWith(d, b)) return { action: 'check', reason: 'conflict' };
   const later = d.slice(b.length);
   if (later.length) {

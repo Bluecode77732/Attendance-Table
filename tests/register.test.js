@@ -316,6 +316,13 @@ describe('시각 칸 읽기', () => {
       assert.deepEqual(read(value, DAY, now), { ok: false }, JSON.stringify(value));
     }
   });
+
+  it('앱이 쓰는 모양(0을 채운 두 자리 시)의 줄은 24시간으로 읽어요(2026-12-19 결함 2)', () => {
+    assert.deepEqual(read(t('09:30'), DAY, at(DAY, 22, 0)), { ok: true, times: ['09:30'], canonical: true }, '그날 밤에 다시 읽어도 오전');
+    assert.deepEqual(read(t('09:30\n12:00'), DAY, at('2026-12-17', 9, 0)), { ok: true, times: ['09:30', '12:00'], canonical: true }, '다음 날 읽어도 오전');
+    assert.deepEqual(read(t('9:30'), DAY, at(DAY, 22, 0)), { ok: true, times: ['21:30'], canonical: false }, '원장이 흔히 치는 9:30은 결정 5 그대로');
+    assert.deepEqual(read(t('09-30'), DAY, at(DAY, 22, 0)), { ok: true, times: ['21:30'], canonical: false }, '09-30도 결정 5 그대로');
+  });
 });
 
 describe('칸별 비교', () => {
@@ -344,6 +351,13 @@ describe('칸별 비교', () => {
     assert.deepEqual(plan(visits('15:00'), C('14:50'), visits('15:05', '17:10')), { action: 'check', reason: 'conflict' }, '교사와 원장이 둘 다 고침');
     assert.deepEqual(plan(visits('15:00'), C('14:50', '16:00'), visits('15:00', '17:10')), { action: 'check', reason: 'conflict' }, '등원·하원 차례가 어긋남');
     assert.deepEqual(plan(visits('15:00'), C('18:00'), visits('15:00', '17:10')), { action: 'check', reason: 'conflict' }, '시간 순서가 어긋남');
+  });
+
+  it('첨부한 날 명부 칸이 앱 기록보다 짧으면 앱의 뒤 시각을 붙이고, 순서가 어긋나면 알려요(2026-12-19 결함 1)', () => {
+    assert.deepEqual(plan(null, C('15:00'), visits('15:02', '17:00')), { action: 'write', visits: visits('15:00', '17:00'), adopt: true });
+    assert.deepEqual(plan(null, C('15:00', '17:10'), visits('15:02', '17:00', '18:00')), { action: 'write', visits: visits('15:00', '17:10', '18:00'), adopt: true });
+    assert.deepEqual(plan(null, C('18:00'), visits('15:02', '17:00')), { action: 'check', reason: 'conflict' }, '붙이면 시간 순서가 어긋남');
+    assert.deepEqual(plan(null, C('14:50', '17:20'), visits('15:00', '17:00')), { action: 'write', visits: visits('14:50', '17:20'), adopt: true }, '길이가 같거나 길면 명부 칸 그대로');
   });
 });
 

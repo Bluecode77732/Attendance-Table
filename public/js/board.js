@@ -102,7 +102,7 @@ let drawnRegisterKey = null;
 let drawnNewcomersKey = null;
 let placeIds = []; // 부·학년 고르기 창에 보인 학생
 // 명부 알림을 마지막으로 띄운 때의 값. 같은 값이면 다시 띄우지 않고, 바뀌면 띄웁니다. 현황판을 새로 열면 남아 있는 알림을 다시 띄웁니다
-const registerSeen = { failure: '', written: undefined, conflict: '', name: '', newStudents: '', unplaced: '' };
+const registerSeen = { failure: '', written: undefined, conflict: '', name: '', row: '', newStudents: '', unplaced: '' };
 
 // 목적: 교사 동작을 서버에 보내고 돌아온 최신 상태를 그립니다.
 // 이유: 모든 쓰기 동작이 같은 "요청 → 상태 반영 → 실패 안내" 흐름을 씁니다.
@@ -1030,7 +1030,7 @@ function timesText(times) {
 }
 
 // 목적: 학원 명부의 상태가 바뀌면 오른쪽 아래에 알림 팝업을 띄웁니다.
-// 이유: 밀린 쓰기, 시각이 다른 칸, 줄을 정할 수 없는 학생, 새 학생, 줄 없는 학생은 원장이 손써야 합니다(결정 4, 6, 7, 8, 16, 2026-12-18 질문 2). 2초마다 같은 팝업이 뜨면 안 됩니다.
+// 이유: 밀린 쓰기, 시각이 다른 칸, 줄을 정할 수 없는 학생, 지난 날짜에 줄이 없는 학생, 새 학생, 줄 없는 학생은 원장이 손써야 합니다(결정 4, 6, 7, 8, 16, 2026-12-18 질문 2, 2026-12-19 결함 3). 2초마다 같은 팝업이 뜨면 안 됩니다.
 // 방법: 종류마다 지난번 값(registerSeen)과 비교해 바뀌었고 비어 있지 않을 때만 띄웁니다. 현황판을 새로 열면 지난번 값이 비어 있어 남은 알림이 다시 뜹니다. 성공 팝업은 처음 받은 값을 기준으로, 그 뒤 성공 시각이 바뀔 때만 띄웁니다(성공 팝업을 띄우는 때는 미정, §7). 읽을 수 없는 칸(unreadable)은 서버가 보내지 않습니다.
 function noticeRegister() {
   const reg = state.register;
@@ -1057,6 +1057,10 @@ function noticeRegister() {
   const nameIds = [...new Set(reg.cells.filter((c) => c.reason === 'name').map((c) => c.id))];
   if (!seen('name', nameIds.join(','))) {
     showNotice(`학원 명부에서 학생 줄을 정할 수 없는 학생이 ${nameIds.length}명 있어요(${shortList(nameIds.map(studentName))}). 같은 부에 같은 이름이 있으면 이름 뒤에 (초3)처럼 학년을 붙이고, 이미 붙였다면 학년 칸과 맞게 고쳐 주세요. 그동안 이 학생의 시각은 명부에 쓰지 않아요.`);
+  }
+  const rowless = reg.cells.filter((c) => c.reason === 'row');
+  if (!seen('row', rowless.map((c) => `${c.date}:${c.id}`).join(','))) {
+    showNotice(`학원 명부의 지난 날짜에 학생 줄이 없어 시각을 쓰지 못했어요(${shortList(rowless.map((c) => `${studentName(c.id)} ${shortDate(c.date)}`))}). 명부의 그 날짜에 학생을 넣어 주세요.`);
   }
   if (!seen('newStudents', reg.newStudents.map((s) => s.key).join('\n'))) {
     showNotice(`명부에 새 학생 ${reg.newStudents.length}명이 확인되었습니다. 추가할까요?`, {
@@ -1133,6 +1137,8 @@ function drawRegister() {
   }
   const nameIds = [...new Set(reg.cells.filter((c) => c.reason === 'name').map((c) => c.id))];
   if (nameIds.length) line(`명부에서 줄을 정할 수 없는 학생: ${nameIds.map(studentName).join(', ')}. 같은 부에 같은 이름이 있으면 이름 뒤에 (초3)처럼 학년을 붙여 주세요.`);
+  const rowless = reg.cells.filter((c) => c.reason === 'row');
+  if (rowless.length) line(`명부의 지난 날짜에 줄이 없는 학생: ${rowless.map((c) => `${studentName(c.id)} ${shortDate(c.date)}`).join(', ')}. 명부의 그 날짜에 학생을 넣어 주세요.`);
   if (reg.newStudents.length) line(`명부에 새 학생 ${reg.newStudents.length}명이 확인되었습니다.`).append(button('확인하기', 'newcomers'));
   if (reg.unplaced.length) line(`명부에 줄이 없는 학생이 ${reg.unplaced.length}명 있어요.`).append(button('부·학년 고르기', 'place'));
   registerStatusEl.replaceChildren(...lines);
