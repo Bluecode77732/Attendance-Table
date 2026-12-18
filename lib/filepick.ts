@@ -35,6 +35,7 @@ const PICK_TITLE = '학원 명부 파일 고르기';
 const PICK_FILTER = '엑셀 파일 (*.xlsx)|*.xlsx';
 
 // 파일 선택 창. 한 번에 하나만 엽니다(결정 21)
+// 주인 창은 화면 가운데에 둡니다. (0,0)에 두면 주인 창과 파일 선택 창의 TopMost가 떨어져 최대화한 Chrome 뒤에 뜹니다(2026-12-18 시험, ACADEMY-REGISTER §9)
 const PICK_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)',
@@ -44,8 +45,7 @@ const PICK_SCRIPT = [
   '$owner = New-Object System.Windows.Forms.Form',
   "$owner.FormBorderStyle = 'None'",
   '$owner.ShowInTaskbar = $false',
-  "$owner.StartPosition = 'Manual'",
-  '$owner.Location = New-Object System.Drawing.Point(0, 0)',
+  "$owner.StartPosition = 'CenterScreen'",
   '$owner.Size = New-Object System.Drawing.Size(1, 1)',
   '$owner.Opacity = 0',
   '$owner.TopMost = $true',
