@@ -558,6 +558,62 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     }
   });
 
+  it('기록 화면의 고치기 창을 연 사이 출석 기기로 출석하면 저장하지 않고 다시 열라고 알리며, 다시 열면 새 출석이 보이고 저장돼요', async () => {
+    const { today, students } = (await api.teacher('/api/state')).json;
+    const id = students.find((s) => s.name === '차카타').id;
+    const visits = async () => (await api.teacher(`/api/records?month=${today.slice(0, 7)}`)).json.days[today]?.[id] ?? [];
+    // 00:01 등원이면 지금 누른 출석 기기가 반복 구간(3분)에 걸리지 않고 하원으로 기록합니다.
+    await api.teacher('/api/records/edit', { date: today, id, visits: [{ in: '00:01', out: null }] });
+    const rec = await openTab(browser.port, `http://localhost:${server.port}/records`, { width: 1600, height: 900, mobile: false }, errors);
+    // 목적: 기록 화면의 요소를 실제 마우스 입력으로 누릅니다.
+    // 이유: 스크립트의 click()이 아니라 교사가 누르는 것과 같은 경로로 시험합니다(CLAUDE.md > Testing).
+    // 방법: 요소를 화면 가운데로 옮긴 뒤 그 중심에 DevTools 마우스 이벤트를 보내고, 요청과 다시 그리기를 기다립니다.
+    const clickAt = async (selector) => {
+      const box = await rec.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.scrollIntoView({ block: 'center', inline: 'center' }); const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await rec.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
+      await wait(800);
+    };
+    const cell = `td.day[data-date="${today}"][data-id="${id}"]`;
+    const rows = () => rec.evaluate(`[...document.querySelectorAll('#visit-rows .visit-row')].map((r) => [r.querySelector('[data-role="in"]').value, r.querySelector('[data-role="out"]').value])`);
+    const setIn = (value) => rec.evaluate(`document.querySelector('#visit-rows [data-role="in"]').value = '${value}'`);
+    const error = () => rec.evaluate(`document.getElementById('edit-error').textContent`);
+    const dialogOpen = () => rec.evaluate(`document.getElementById('edit-dialog').open`);
+    try {
+      await clickAt(cell);
+      assert.equal(await dialogOpen(), true);
+      assert.deepEqual(await rows(), [['00:01', '']]);
+
+      await kiosk.evaluate(`'8888'.split('').forEach((d) => document.querySelector('.key[data-key="' + d + '"]').click())`);
+      await wait(600);
+      assert.equal(await kiosk.evaluate(`document.getElementById('result-big').textContent`), '차카타 하원했어요');
+      await kiosk.evaluate(`document.getElementById('result').click()`);
+      const [{ out }] = await visits();
+      assert.match(out, /^\d\d:\d\d$/);
+
+      await setIn('00:05');
+      await clickAt('#edit-save');
+      assert.equal(await error(), '수정 도중 학생이 출결을 한 관계로, 수정하는 창을 닫고 다시 열어 수정해 주세요.');
+      assert.deepEqual(await visits(), [{ in: '00:01', out }], '출석 기기로 찍은 하원이 지워지지 않아요');
+      assert.equal(await dialogOpen(), true, '창은 열린 채 남아요');
+      assert.deepEqual(await rows(), [['00:05', '']], '고치던 값은 그대로 남아요');
+      assert.equal(await rec.evaluate(`document.querySelector('${cell}').textContent`), `00:01–${out}`, '뒤의 표는 새 기록으로 다시 그려요');
+
+      await clickAt('#edit-cancel');
+      await clickAt(cell);
+      assert.equal(await error(), '', '다시 열면 앞의 오류 문구는 지워져요');
+      assert.deepEqual(await rows(), [['00:01', out]], '다시 열면 새 출석이 보여요');
+      await setIn('00:05');
+      await clickAt('#edit-save');
+      assert.equal(await dialogOpen(), false, '바뀐 것이 없으면 지금처럼 저장하고 창을 닫아요');
+      assert.equal(await rec.evaluate(`document.getElementById('toast').textContent`), '저장했어요.');
+      assert.deepEqual(await visits(), [{ in: '00:05', out }]);
+      assert.equal(await rec.evaluate(`document.querySelector('${cell}').textContent`), `00:05–${out}`);
+    } finally {
+      rec.close();
+      await api.teacher('/api/records/edit', { date: today, id, visits: [] });
+    }
+  });
+
   it('기록 화면을 연 뒤 추가한 학생은 새로고침 버튼을 누르면 나와요', async () => {
     const rec = await openTab(browser.port, `http://localhost:${server.port}/records`, { width: 1600, height: 900, mobile: false }, errors);
     try {

@@ -4,6 +4,7 @@
 
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const MAX_VISITS = 10;
+const EDIT_CHANGED = '수정 도중 학생이 출결을 한 관계로, 수정하는 창을 닫고 다시 열어 수정해 주세요.'; // 현황판 정보 창과 같은 문구(2026-12-20 개발자 답)
 
 const wrap = document.getElementById('wrap');
 const monthLabel = document.getElementById('month-label');
@@ -18,7 +19,8 @@ const toastEl = document.getElementById('toast');
 let month = currentMonth();
 let data = null;
 let classFilter = 'all';
-let editing = null;
+let editing = null; // 고치기 창의 { date, id, visits }. visits는 창을 채운 방문이고 저장 직전 비교의 기준입니다
+let editSaving = false;
 let toastTimer = null;
 
 // 목적: 화면 아래에 짧은 안내를 띄웁니다.
@@ -174,16 +176,16 @@ function render() {
 
 // 목적: 날짜 칸을 누르면 그날 기록을 고치는 창을 엽니다.
 // 이유: 하원을 깜빡한 날 같은 실수를 교사가 고쳐야 상담 기록이 맞습니다.
-// 방법: 그 학생·날짜의 방문을 복사해 시각 입력 줄로 만듭니다. 기록이 없으면 빈 줄 하나로 시작합니다.
+// 방법: 마지막으로 불러온 표(data)에서 그 학생·날짜의 방문을 읽어 editing에 기억하고 시각 입력 줄로 만듭니다. 기록이 없으면 빈 줄 하나로 시작합니다.
 function openEdit(date, id) {
   const student = data.students.find((s) => s.id === id);
   if (!student) return;
-  editing = { date, id };
+  const visits = data.days[date]?.[id] ?? [];
+  editing = { date, id, visits };
   const [, m, d] = date.split('-').map(Number);
   editTitle.textContent = `${student.name} · ${m}월 ${d}일`;
   editError.textContent = '';
   visitRows.replaceChildren();
-  const visits = data.days[date]?.[id] ?? [];
   for (const v of visits) addVisitRow(v.in, v.out ?? '');
   if (visits.length === 0) addVisitRow('', '');
   editDialog.showModal();
@@ -220,18 +222,31 @@ function addVisitRow(inTime, outTime) {
 }
 
 // 목적: 고친 하루치 기록을 저장합니다.
-// 이유: 저장하면 바로 표에 반영돼야 합니다. 모든 줄을 지우고 저장하면 그날 기록이 지워집니다.
-// 방법: 등원 시각이 빈 줄은 빼고 /api/records/edit으로 보냅니다. 서버가 순서와 형식을 확인하고, 틀리면 그 사유를 창에 보여 줍니다.
+// 이유: 저장하면 바로 표에 반영돼야 합니다. 모든 줄을 지우고 저장하면 그날 기록이 지워집니다. 저장은 그날 목록을 통째로 바꾸므로, 표를 불러온 뒤 출석 기기로 들어온 출석을 덮어쓰면 그 출석이 말없이 사라집니다. 그래서 막습니다(2026-12-20 개발자 답, 현황판 정보 창과 같은 방식).
+// 방법: 등원 시각이 빈 줄은 빼고, 모두 비었으면 confirm으로 묻습니다. 저장 직전에 그달 기록을 다시 읽어 그날 방문이 창을 열 때와 다르면 저장하지 않고 문구를 창 안에 보이며, 표를 다시 불러와 창을 닫고 다시 열면 새 출석이 보이게 합니다. 같으면 /api/records/edit으로 보냅니다. 서버가 순서와 형식을 확인하고, 틀리면 그 사유를 창에 보여 줍니다. 저장하는 동안 다시 누르면 무시합니다. 두 번째 누름이 첫 저장을 새 출석으로 잘못 볼 수 있어서입니다. 다시 읽은 뒤 저장이 닿기 전 왕복 한 번 사이의 출석은 막지 못합니다(한계로 둠).
 async function saveEdit() {
+  const opened = editing;
+  if (!opened || editSaving) return;
   const visits = [...visitRows.children]
     .map((row) => ({ in: row.querySelector('[data-role="in"]').value, out: row.querySelector('[data-role="out"]').value || null }))
     .filter((v) => v.in !== '');
   if (visits.length === 0 && !confirm('이날 기록을 모두 지울까요?')) return;
+  editError.textContent = '';
+  editSaving = true;
   try {
-    await api('/api/records/edit', { date: editing.date, id: editing.id, visits });
+    const fresh = await api(`/api/records?month=${opened.date.slice(0, 7)}`);
+    const current = fresh.days[opened.date]?.[opened.id] ?? [];
+    if (JSON.stringify(current) !== JSON.stringify(opened.visits)) {
+      editError.textContent = EDIT_CHANGED;
+      load();
+      return;
+    }
+    await api('/api/records/edit', { date: opened.date, id: opened.id, visits });
   } catch (e) {
     editError.textContent = e.message;
     return;
+  } finally {
+    editSaving = false;
   }
   editDialog.close();
   showToast('저장했어요.');
