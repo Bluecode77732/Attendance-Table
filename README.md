@@ -60,7 +60,7 @@ flowchart LR
 Node 22.18 이상이 필요합니다. 아래 명령은 bash(Windows에서는 Git Bash) 기준입니다.
 
 ```bash
-node server.ts                                  # 서버를 켜고 기본 브라우저로 현황판(http://localhost:8080)을 엽니다
+node server.ts                                  # 서버를 켜고 현황판(http://localhost:8080)을 Edge(없으면 크롬)의 전용 프로필 앱 창으로 엽니다(DEC-25)
 PORT=8090 NO_OPEN=1 DATA_FILE="/임시/폴더/data.json" node server.ts   # 임시 데이터 파일과 다른 포트로 켭니다
 pnpm install                                    # 개발용 타입 검사 도구를 받습니다(한 번만)
 pnpm typecheck                                  # 서버 코드 타입 검사

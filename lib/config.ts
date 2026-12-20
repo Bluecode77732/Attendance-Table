@@ -9,6 +9,7 @@ const ROOT = path.join(import.meta.dirname, '..');
 export const PORT = Number(process.env.PORT) || 8080;
 export const DATA_FILE = process.env.DATA_FILE || path.join(ROOT, 'data.json');
 export const BACKUP_DIR = path.join(path.dirname(DATA_FILE), 'backup');
+export const BROWSER_PROFILE_DIR = path.join(path.dirname(DATA_FILE), 'browser-profile'); // 현황판 전용 브라우저 프로필. 출석부 폴더와 함께 지워지게 data.json 옆에 둡니다(DEC-25)
 export const PUBLIC_DIR = path.join(ROOT, 'public');
 
 export const DATA_VERSION = 4;

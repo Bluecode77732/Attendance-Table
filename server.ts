@@ -4,8 +4,8 @@
 //       외부 패키지 없이 Node 기본 모듈만 쓰고(DEC-02), Node가 TS를 빌드 없이 바로 실행합니다(DEC-15). 기능별 나눔은 DEC-14.
 
 import http from 'node:http';
-import { spawn } from 'node:child_process';
 import { PORT, REGISTER_SHUTDOWN_MS } from './lib/config.ts';
+import { openBoard } from './lib/browser.ts';
 import { openStore, flush } from './lib/store.ts';
 import { flushRegister, startSync } from './lib/sync.ts';
 import { closePicker } from './lib/filepick.ts';
@@ -13,22 +13,12 @@ import { lanAddresses, isLocalAddress } from './lib/network.ts';
 import { onRequest } from './lib/http.ts';
 import { onAllPagesClosed } from './lib/teacher.ts';
 
-// 목적: TV용 화면을 기본 브라우저로 자동으로 엽니다.
-// 이유: 교사가 주소를 직접 치지 않고 시작 파일만 더블클릭하게 합니다.
-// 방법: OS별 기본 열기 명령을 분리 실행합니다. 실패해도 서버는 계속 돕니다(NO_OPEN=1이면 건너뜀).
+// 목적: TV용 화면을 출석부 전용 브라우저 창으로 자동으로 엽니다.
+// 이유: 교사가 주소를 직접 치지 않고 시작 파일만 더블클릭하게 합니다. 평소 브라우저 프로필의 확장 프로그램이 현황판을 읽지 못하게 전용 창으로 엽니다(DEC-25).
+// 방법: NO_OPEN=1이면 건너뛰고, 아니면 lib/browser.ts의 openBoard에 맡깁니다. 실패해도 서버는 계속 돕니다.
 function openBrowser(url: string): void {
   if (process.env.NO_OPEN === '1') return;
-  const [cmd, args] =
-    process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] as const
-    : process.platform === 'darwin' ? ['open', [url]] as const
-    : ['xdg-open', [url]] as const;
-  try {
-    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
-    child.on('error', (e) => console.warn('브라우저를 자동으로 열지 못했습니다. 주소를 직접 열어 주세요.', e.message));
-    child.unref();
-  } catch (e) {
-    console.warn('브라우저를 자동으로 열지 못했습니다. 주소를 직접 열어 주세요.', (e as Error).message);
-  }
+  openBoard(url).catch((e) => console.warn('브라우저를 자동으로 열지 못했습니다. 주소를 직접 열어 주세요.', (e as Error).message));
 }
 
 openStore();

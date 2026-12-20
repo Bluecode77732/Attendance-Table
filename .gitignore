@@ -4,6 +4,9 @@ data.json.tmp
 data.json.broken-*
 backup/
 
+# 현황판 전용 브라우저 프로필입니다(DEC-25). 출석부 화면의 방문 기록과 브라우저 설정이 들어 있습니다
+browser-profile/
+
 # 배포 zip과, zip에 함께 넣는 휴대용 Node
 node/
 *.zip
