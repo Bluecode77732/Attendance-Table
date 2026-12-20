@@ -1084,7 +1084,7 @@ function openPaste() {
 }
 
 // 목적: 명단 붙여넣기 창의 학원 명부 자리(첨부한 파일, 파일 고르기, 후보, 밀린 쓰기, 확인할 것)를 그립니다.
-// 이유: 원장은 이 창에서 명부를 첨부하고(결정 20), 시각이 다른 칸을 어느 쪽으로 맞출지 고릅니다(2026-12-18 질문 2).
+// 이유: 원장은 이 창에서 명부를 첨부하고(결정 20), 시각이 다른 칸을 어느 쪽으로 맞출지 고릅니다(2026-12-18 질문 2). 파일 선택 창은 작업 표시줄 단추가 없어, 가려지면 Alt+Tab으로 찾게 안내합니다(2026-12-20 시험).
 // 방법: 명부 상태가 지난번과 같으면 다시 그리지 않아, 누르는 사이에 버튼이 바뀌지 않습니다(drawDevices와 같은 까닭). 버튼에는 data-act와 필요한 값을 두고, 누르기는 onRegisterClick이 받습니다. 글은 모두 textContent로 넣습니다.
 function drawRegister() {
   const reg = state.register;
@@ -1110,7 +1110,7 @@ function drawRegister() {
     return b;
   };
   line(reg.file ? `첨부한 파일: ${reg.file}` : '아직 첨부한 파일이 없어요.', 'strong');
-  if (reg.picking) line('파일 선택 창이 열려 있어요. 창에서 파일을 골라 주세요. 창이 보이지 않으면 작업 표시줄을 확인해 주세요.');
+  if (reg.picking) line('파일 선택 창이 열려 있어요. 창에서 파일을 골라 주세요. 창이 보이지 않으면 Alt 키를 누른 채 Tab 키를 눌러 주세요.');
   if (reg.candidates.length) {
     line(reg.candidates.length > 1 ? '같은 파일이 여러 곳에 있어요. 첨부할 파일을 골라 주세요.' : '이 파일을 첨부할까요?', 'strong');
     reg.candidates.forEach((c, index) => {

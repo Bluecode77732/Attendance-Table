@@ -1161,6 +1161,21 @@ describe('화면 — 학원 명부', { skip: BROWSER ? false : 'Chrome이나 Edg
     assert.ok((await status()).includes('첨부한 파일: 끌기 시험.xlsx'));
   });
 
+  it('파일 선택 창이 열려 있으면, 창이 보이지 않을 때 Alt+Tab으로 찾으라고 알려요', async () => {
+    // 실제 창을 띄우지 않으려고 화면의 상태에서 picking만 켜서 다시 그리고, 읽은 뒤 서버 상태로 되돌립니다
+    const text = await board.evaluate(`{
+      const saved = state;
+      state = { ...state, register: { ...state.register, picking: true } };
+      drawRegister();
+      const shown = document.getElementById('register-status').textContent;
+      state = saved;
+      drawRegister();
+      shown;
+    }`);
+    assert.ok(text.includes('파일 선택 창이 열려 있어요. 창에서 파일을 골라 주세요. 창이 보이지 않으면 Alt 키를 누른 채 Tab 키를 눌러 주세요.'), text);
+    assert.ok(!text.includes('작업 표시줄'), '파일 선택 창에는 작업 표시줄 단추가 없어요(2026-12-20 시험)');
+  });
+
   it('화면에 스크립트 오류가 없어요', () => {
     assert.deepEqual(errors, []);
   });
