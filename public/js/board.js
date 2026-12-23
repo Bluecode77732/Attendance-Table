@@ -76,6 +76,8 @@ const newcomersLead = document.getElementById('newcomers-lead');
 const newcomersList = document.getElementById('newcomers-list');
 const placeDialog = document.getElementById('place-dialog');
 const placeList = document.getElementById('place-list');
+const carriedDialog = document.getElementById('carried-dialog');
+const whyDialog = document.getElementById('why-dialog');
 
 let state = null;
 let students = [];
@@ -103,6 +105,7 @@ let drawnNewcomersKey = null;
 let placeIds = []; // 부·학년 고르기 창에 보인 학생
 // 명부 알림을 마지막으로 띄운 때의 값. 같은 값이면 다시 띄우지 않고, 바뀌면 띄웁니다. 현황판을 새로 열면 남아 있는 알림을 다시 띄웁니다
 const registerSeen = { failure: '', written: undefined, conflict: '', name: '', row: '', newStudents: '', unplaced: '' };
+let carriedShown = false; // 켜자마자 몰아서 쓴 안내(가운데 큰 창)를 이 화면에서 띄웠는지. 화면을 새로 열면 다시 띄웁니다
 
 // 목적: 교사 동작을 서버에 보내고 돌아온 최신 상태를 그립니다.
 // 이유: 모든 쓰기 동작이 같은 "요청 → 상태 반영 → 실패 안내" 흐름을 씁니다.
@@ -1029,11 +1032,15 @@ function timesText(times) {
   return times.length ? times.join(', ') : '빈칸';
 }
 
-// 목적: 학원 명부의 상태가 바뀌면 오른쪽 아래에 알림 팝업을 띄웁니다.
-// 이유: 밀린 쓰기, 시각이 다른 칸, 줄을 정할 수 없는 학생, 지난 날짜에 줄이 없는 학생, 새 학생, 줄 없는 학생은 원장이 손써야 합니다(결정 4, 6, 7, 8, 16, 2026-12-18 질문 2, 2026-12-19 결함 3). 2초마다 같은 팝업이 뜨면 안 됩니다.
-// 방법: 종류마다 지난번 값(registerSeen)과 비교해 바뀌었고 비어 있지 않을 때만 띄웁니다. 현황판을 새로 열면 지난번 값이 비어 있어 남은 알림이 다시 뜹니다. 성공 팝업은 처음 받은 값을 기준으로, 그 뒤 성공 시각이 바뀔 때만 띄웁니다. 서버는 실패했던 쓰기가 성공했을 때만 그 시각을 바꿉니다(2026-12-19 결정). 읽을 수 없는 칸(unreadable)은 서버가 보내지 않습니다.
+// 목적: 학원 명부의 상태가 바뀌면 오른쪽 아래에 알림 팝업을 띄웁니다. 켜자마자 지난번 기록을 몰아서 썼으면 화면 가운데에 큰 안내를 띄웁니다.
+// 이유: 밀린 쓰기, 시각이 다른 칸, 줄을 정할 수 없는 학생, 지난 날짜에 줄이 없는 학생, 새 학생, 줄 없는 학생은 원장이 손써야 합니다(결정 4, 6, 7, 8, 16, 2026-12-18 질문 2, 2026-12-19 결함 3). 2초마다 같은 팝업이 뜨면 안 됩니다. 명부를 엑셀로 연 채 꺼서 기록이 늦게 들어간 까닭은 원장이 놓치지 않게 크게 알립니다(2026-12-23 요청 1).
+// 방법: 서버가 carried를 보내면 이 화면에서 한 번만 큰 안내를 showModal로 엽니다. 종류마다 지난번 값(registerSeen)과 비교해 바뀌었고 비어 있지 않을 때만 띄웁니다. 현황판을 새로 열면 지난번 값이 비어 있어 남은 알림이 다시 뜹니다. 성공 팝업은 처음 받은 값을 기준으로, 그 뒤 성공 시각이 바뀔 때만 띄웁니다. 서버는 실패했던 쓰기가 성공했을 때만 그 시각을 바꿉니다(2026-12-19 결정). 읽을 수 없는 칸(unreadable)은 서버가 보내지 않습니다.
 function noticeRegister() {
   const reg = state.register;
+  if (reg.carried && !carriedShown) {
+    carriedShown = true;
+    carriedDialog.showModal();
+  }
   const seen = (kind, key) => {
     if (registerSeen[kind] === key) return true;
     registerSeen[kind] = key;
@@ -1472,6 +1479,7 @@ for (const close of document.querySelectorAll('[data-close]')) {
   close.addEventListener('click', () => close.closest('dialog').close());
 }
 
+document.getElementById('carried-why').addEventListener('click', () => whyDialog.showModal());
 document.getElementById('phone-save').addEventListener('click', savePhone);
 phoneInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.isComposing) savePhone();

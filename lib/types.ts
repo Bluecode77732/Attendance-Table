@@ -72,6 +72,7 @@ export type RegisterReason = 'locked' | 'missing' | 'damaged' | 'layout' | 'unsu
 export interface RegisterStatus {
   failure: { since: string; reason: RegisterReason } | null; // 밀린 쓰기가 처음 실패한 시각과 이유
   written: string | null; // 실패했던 쓰기가 마지막으로 성공한 시각(HH:MM). 성공 팝업에 씁니다
+  carried: boolean; // 켜진 뒤 첫 쓰기가 지난 실행에서 밀린 칸을 명부에 썼는지. 현황판 가운데의 큰 안내에 씁니다(2026-12-23 요청 1)
   cells: { date: string; id: number; reason: 'unreadable' | 'conflict' | 'name' | 'row'; cell?: Visit[] }[]; // 쓰지 않고 확인을 부탁할 칸. conflict면 cell에 그때 읽은 명부 칸을 둡니다(현황판의 "명부 시각으로"). row는 가장 최근 블록에는 줄이 있지만 그 날짜 블록에는 줄이 없는 학생입니다(2026-12-19 결함 3)
   newStudents: { key: string; side: '초' | '중'; grade: string; name: string; links: number[] }[]; // 명부에만 있는 학생. key는 '부:이름'(질문 3)
   unplaced: number[]; // 가장 최근 블록에 줄이 없고 부와 학년도 고르지 않은 재원생 id
@@ -101,6 +102,7 @@ export interface RegisterView {
   candidates: RegisterCandidateView[]; // 승인을 기다리는 파일. 끌어다 놓은 파일이 여러 폴더에 있으면 여럿입니다
   pending: RegisterStatus['failure']; // 밀린 쓰기가 처음 실패한 시각과 이유
   written: string | null; // 실패했던 쓰기가 성공한 시각(성공 팝업)
+  carried: boolean; // 켜자마자 지난 실행에서 밀린 칸을 몰아서 썼는지(가운데 큰 안내)
   cells: { date: string; id: number; reason: 'conflict' | 'name' | 'row'; app: string[]; register: string[] }[]; // 알릴 칸. 시각은 출석부와 명부의 시각 목록입니다(2026-12-18 질문 2: unreadable은 알리지 않음)
   newStudents: RegisterStatus['newStudents'];
   unplaced: number[];

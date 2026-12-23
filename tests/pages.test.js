@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4, pairDevice, readXlsx, sheetRows, registerFixture } = require('./helpers');
+const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4, pairDevice, readXlsx, sheetRows, registerFixture, FIXTURE_DATE } = require('./helpers');
 
 const BROWSERS = [
   process.env.CHROME_PATH,
@@ -1230,6 +1230,94 @@ describe('화면 — 학원 명부', { skip: BROWSER ? false : 'Chrome이나 Edg
     }`);
     assert.ok(text.includes('파일 선택 창이 열려 있어요. 창에서 파일을 골라 주세요. 창이 보이지 않으면 Alt 키를 누른 채 Tab 키를 눌러 주세요.'), text);
     assert.ok(!text.includes('작업 표시줄'), '파일 선택 창에는 작업 표시줄 단추가 없어요(2026-12-20 시험)');
+  });
+
+  it('화면에 스크립트 오류가 없어요', () => {
+    assert.deepEqual(errors, []);
+  });
+});
+
+// 2026-12-23 요청 1: 명부를 엑셀로 연 채 꺼져 쓰지 못한 기록을 다시 켜자마자 몰아서 쓰면, 현황판 가운데에 큰 안내를 띄웁니다(개발자 답 (다))
+describe('화면 — 다시 켠 뒤 학원 명부 안내', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
+  let sandbox;
+  let server;
+  let browser;
+  let profileDir;
+  let board;
+  let url;
+  const errors = [];
+
+  before(async () => {
+    sandbox = makeTempDir();
+    const { dataFile } = registerFixture(sandbox);
+    // 지난 실행에서 쓰지 못하고 남은 칸 하나(명부에 줄이 하나뿐인 학생)만 둡니다
+    const data = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+    data.records = { [FIXTURE_DATE]: { 3: [{ in: '15:00', out: '17:00' }] } };
+    data.register.pending = { [FIXTURE_DATE]: { 3: [] } };
+    fs.writeFileSync(dataFile, JSON.stringify(data));
+    server = await startServer({ dataFile });
+    const api = clients(server.port);
+    for (let i = 0; i < 50 && !(await api.teacher('/api/state')).json.register.carried; i++) await wait(100);
+    profileDir = makeTempDir();
+    browser = await startBrowser(profileDir);
+    url = `http://localhost:${server.port}/`;
+    board = await openTab(browser.port, url, { width: 1920, height: 1080, mobile: false }, errors);
+    await wait(1000);
+  });
+
+  after(async () => {
+    board?.close();
+    if (browser) {
+      browser.child.kill();
+      await wait(500);
+    }
+    await server?.stop();
+    removeDir(sandbox);
+    try {
+      removeDir(profileDir);
+    } catch {
+      // 브라우저가 프로필 파일을 늦게 놓을 때가 있습니다. 임시 폴더라 남아도 해가 없습니다.
+    }
+  });
+
+  const openIds = () => board.evaluate(`[...document.querySelectorAll('dialog[open]')].map((d) => d.id)`);
+  const clickIn = (selector, text) => board.evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => b.textContent === ${JSON.stringify(text)}).click()`);
+
+  it('켜자마자 지난번 기록을 명부에 쓰면 가운데에 큰 안내를 띄우고, 원인 보기와 확인으로 닫으며, 화면을 새로 열면 다시 띄워요', async () => {
+    assert.deepEqual(await openIds(), ['carried-dialog']);
+    const look = await board.evaluate(`(() => {
+      const d = document.getElementById('carried-dialog');
+      const r = d.getBoundingClientRect();
+      return {
+        text: document.getElementById('carried-text').textContent,
+        buttons: [...d.querySelectorAll('button')].map((b) => b.textContent),
+        centre: [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)],
+        backdrop: getComputedStyle(d, '::backdrop').backgroundColor,
+        focused: document.activeElement.textContent,
+      };
+    })()`);
+    assert.equal(look.text, '첨부해 주신 명부를 지금까지 켜 두고 계셔서, 출결 기록이 다음번에 앱을 다시 켜실 때 한 번에 몰아서 명부에 자동으로 기록돼요.');
+    assert.deepEqual(look.buttons, ['원인 보기', '확인'], '원인 보기는 본문 바로 아래, 확인은 맨 아래예요');
+    assert.ok(Math.abs(look.centre[0] - 960) <= 2 && Math.abs(look.centre[1] - 540) <= 2, `정중앙이에요: ${look.centre}`);
+    assert.equal(look.backdrop, 'rgba(20, 20, 20, 0.4)', '주변은 다른 창보다 옅게 어두워요');
+    assert.equal(look.focused, '확인');
+
+    await clickIn('#carried-dialog button', '원인 보기');
+    assert.deepEqual(await openIds(), ['carried-dialog', 'why-dialog']);
+    const why = await board.evaluate(`[...document.querySelectorAll('#why-dialog p')].map((p) => p.textContent)`);
+    assert.equal(why.length, 4);
+    assert.ok(why[0].startsWith('출석부 앱은 출석을 찍는 순간 자기 공책에 바로 적어요.'), why[0]);
+    assert.ok(why[3].endsWith('앱을 이미 끄셨다면 다음에 켜실 때 옮겨 적어요.'), why[3]);
+    await clickIn('#why-dialog button', '닫기');
+    assert.deepEqual(await openIds(), ['carried-dialog'], '원인 창만 닫혀요');
+    await clickIn('#carried-dialog button', '확인');
+    assert.deepEqual(await openIds(), []);
+    await wait(2500);
+    assert.deepEqual(await openIds(), [], '폴링해도 다시 띄우지 않아요');
+
+    await board.go(url);
+    assert.deepEqual(await openIds(), ['carried-dialog'], '화면을 새로 열면 다시 떠요');
+    await clickIn('#carried-dialog button', '확인');
   });
 
   it('화면에 스크립트 오류가 없어요', () => {

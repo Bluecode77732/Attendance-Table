@@ -144,6 +144,21 @@
     <div class="dialog-foot"><button class="btn" type="button" data-close>닫기</button></div>
   </dialog>
 
+  <!-- 명부를 엑셀로 연 채 꺼져 쓰지 못한 기록을 다시 켜자마자 몰아서 썼을 때의 안내. 문구는 원장 원문(2026-12-23 요청 1)에서 "기록되요"를 "기록돼요"로, 개발자 결정으로 "출결 기록을"을 "출결 기록이"로 고쳤습니다 -->
+  <dialog id="carried-dialog" class="big-notice" aria-labelledby="carried-text">
+    <p id="carried-text">첨부해 주신 명부를 지금까지 켜 두고 계셔서, 출결 기록이 다음번에 앱을 다시 켜실 때 한 번에 몰아서 명부에 자동으로 기록돼요.</p>
+    <button id="carried-why" class="btn" type="button">원인 보기</button>
+    <div class="dialog-foot"><button class="btn" type="button" data-close autofocus>확인</button></div>
+  </dialog>
+
+  <dialog id="why-dialog" class="big-notice" aria-label="원인">
+    <p>출석부 앱은 출석을 찍는 순간 자기 공책에 바로 적어요. 그래서 기록이 없어지는 일은 없어요.</p>
+    <p>학원 명부 엑셀은 원장님 공책이에요. 앱은 이 공책에 한 번씩 몰아서 옮겨 적어요. 출석이 5분 동안 없을 때, 학생이 모두 하원했을 때, 앱을 끌 때예요.</p>
+    <p>그런데 원장님이 명부를 엑셀로 펼쳐 보고 계시면, 컴퓨터가 그 공책에 다른 사람이 글씨를 쓰지 못하게 막아요. 두 사람(원장님, 학원 앱)이 한 공책에 동시에 쓰다가 서로 지우는 일을 막으려는 거예요.</p>
+    <p>그래서 명부는 앱을 사용하실 계획이시면 보신 뒤에 바로 닫아 주세요. 닫혀 있으면 앱이 알아서 옮겨 적어요. 앱을 이미 끄셨다면 다음에 켜실 때 옮겨 적어요.</p>
+    <div class="dialog-foot"><button class="btn" type="button" data-close>닫기</button></div>
+  </dialog>
+
   <p id="toast" class="toast" role="status" hidden></p>
   <div id="notices" class="notices" aria-live="polite"></div>
 

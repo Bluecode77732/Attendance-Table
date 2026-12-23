@@ -51,7 +51,7 @@ export function teacherState(now: number): TeacherState {
 }
 
 // 목적: 현황판에 보낼 학원 명부 상태를 만듭니다.
-// 이유: 첨부한 파일, 파일 고르기, 밀린 쓰기, 확인할 칸, 새 학생, 줄 없는 학생을 현황판이 알립니다(ACADEMY-REGISTER §9, 2026-12-18 질문 2). 명부의 경로는 교사 PC 화면에도 보내지 않습니다.
+// 이유: 첨부한 파일, 파일 고르기, 밀린 쓰기, 켜자마자 몰아서 쓴 것, 확인할 칸, 새 학생, 줄 없는 학생을 현황판이 알립니다(ACADEMY-REGISTER §9, 2026-12-18 질문 2, 2026-12-23 요청 1). 명부의 경로는 교사 PC 화면에도 보내지 않습니다.
 // 방법: 파일은 이름만 담습니다. 확인할 칸 중 읽을 수 없는 칸(unreadable)은 알리지 않으므로 빼고, 나머지는 출석부 기록과 명부 칸의 시각 목록을 함께 담습니다.
 function registerView(): RegisterView {
   const db = getDb();
@@ -63,6 +63,7 @@ function registerView(): RegisterView {
     candidates: pick.candidates,
     pending: status.failure,
     written: status.written,
+    carried: status.carried,
     cells: status.cells.flatMap((c) => (c.reason === 'unreadable' ? [] : [{
       date: c.date,
       id: c.id,

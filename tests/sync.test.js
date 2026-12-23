@@ -507,6 +507,71 @@ describe('쓰지 못할 때', () => {
   });
 });
 
+// 2026-12-23 요청 1: 명부를 연 채 꺼져 쓰지 못한 칸을 다시 켜자마자 몰아서 쓰면 현황판 가운데에 큰 안내를 띄웁니다(개발자 답 (다))
+describe('켜자마자 몰아서 쓴 알림', () => {
+  afterEach(() => {
+    mock.restoreAll();
+    mock.timers.reset();
+  });
+
+  it('지난번에 밀린 칸을 켜자마자 쓰면 carried를 켜고, 명부를 다시 첨부하면 꺼요', async () => {
+    await fresh();
+    records.advanceVisit(student(1), at(D, 15, 0), true); // 지난 실행에서 쓰지 못하고 남은 칸
+    sync.startSync();
+    await sync.requestWrite();
+    assert.equal(await timeText(D, '가온'), '15:00');
+    assert.equal(sync.registerStatus().carried, true);
+    records.advanceVisit(student(2), at(D, 15, 5), true);
+    await sync.requestWrite();
+    assert.equal(sync.registerStatus().carried, true, '같은 실행 동안에는 그대로예요');
+    sync.attachRegister(REGISTER, at(D, 15, 10));
+    assert.equal(sync.registerStatus().carried, false);
+  });
+
+  it('밀린 칸이 없거나 확인을 기다리는 칸만 남았으면 켜도 carried가 꺼져 있어요', async () => {
+    await fresh();
+    sync.startSync();
+    await sync.requestWrite();
+    assert.equal(sync.registerStatus().carried, false, '밀린 칸 없음');
+    records.advanceVisit(student(1), at(D, 15, 0), true);
+    records.advanceVisit(student(1), at(D, 17, 0), true);
+    await sync.requestWrite();
+    await ownerTypes(D, '가온', '15:10\n17:00');
+    records.editRecords(D, 1, visits('15:02', '17:00'));
+    await sync.requestWrite();
+    assert.deepEqual(Object.keys(pending()[D]), ['1'], '둘 다 고친 칸이 밀린 채로 남아요');
+    sync.startSync();
+    await sync.requestWrite();
+    assert.equal(sync.registerStatus().carried, false, '확인을 기다리는 칸만 남음');
+  });
+
+  it('켜진 뒤 처음 쓰기가 엑셀 때문에 실패하면, 1분 뒤 써도 carried를 켜지 않아요', async () => {
+    await fresh();
+    records.advanceVisit(student(1), at(D, 15, 0), true);
+    mock.timers.enable({ apis: ['setTimeout'] });
+    mock.method(fsp, 'rename', async () => { throw errno('EPERM'); });
+    mock.method(fsp, 'open', async () => { throw errno('EBUSY'); });
+    sync.startSync();
+    await sync.requestWrite();
+    assert.equal(sync.registerStatus().failure.reason, 'locked');
+    mock.restoreAll();
+    mock.timers.tick(config.REGISTER_RETRY_MS);
+    await sync.requestWrite();
+    assert.equal(await timeText(D, '가온'), '15:00');
+    assert.match(sync.registerStatus().written, /^\d{2}:\d{2}$/, '오른쪽 아래 성공 팝업은 그대로 떠요');
+    assert.equal(sync.registerStatus().carried, false);
+  });
+
+  it('켜진 뒤 처음 쓰기 전에 들어온 출석은 지난번에 밀린 칸으로 세지 않아요', async () => {
+    await fresh();
+    sync.startSync();
+    records.advanceVisit(student(1), at(D, 15, 0), true);
+    await sync.requestWrite();
+    assert.equal(await timeText(D, '가온'), '15:00');
+    assert.equal(sync.registerStatus().carried, false);
+  });
+});
+
 describe('쓸 때', () => {
   afterEach(() => mock.timers.reset());
 
@@ -593,6 +658,7 @@ describe('서버 시작과 종료', () => {
       for (let i = 0; i < 50 && (await timeTextSafe(date, '가온', register)) !== '15:00'; i++) await wait(100);
       assert.equal(await timeText(date, '가온', register), '15:00', '켜질 때 써요');
       const api = clients(server.port);
+      assert.equal((await api.teacher('/api/state')).json.register.carried, true, '현황판에 몰아서 쓴 것을 알려요');
       assert.equal((await api.teacher('/api/toggle', { id: 2 })).status, 200);
       await api.teacher('/api/page/open', { pageId: pageId('a') });
       await api.teacher('/api/page/close', { pageId: pageId('a') });
