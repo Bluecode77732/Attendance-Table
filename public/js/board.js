@@ -55,6 +55,7 @@ const studentClassesEl = document.getElementById('student-classes');
 const studentNoClass = document.getElementById('student-no-class');
 const todayRowsEl = document.getElementById('today-rows');
 const todayError = document.getElementById('today-error');
+const phoneError = document.getElementById('phone-error');
 const classesDialog = document.getElementById('classes-dialog');
 const classListEl = document.getElementById('class-list');
 const classNewInput = document.getElementById('class-new');
@@ -95,6 +96,7 @@ let dialogStudentId = null;
 let todayOpened = null; // 정보 창을 열 때 읽은 오늘 방문 { id, date, visits }. 저장 직전 비교의 기준입니다
 let todayLoad = 0;
 let todaySaving = false;
+let studentClosing = false; // 정보 창을 닫는 중(저장 요청이 오가는 동안). 닫기를 두 번 눌러도 한 번만 처리합니다
 let slide = '';
 let drawnQrUrl;
 let drawnDeviceIds = null;
@@ -598,11 +600,12 @@ function removeStudent(student) {
 
 // 목적: 학생의 번호·반·오늘 시각·퇴원 창을 엽니다.
 // 이유: 칸에는 버튼을 많이 둘 수 없어서, 자주 쓰지 않는 설정은 창 하나에 모읍니다. 오늘 시각도 칸에 버튼을 더하지 않고 이 창에 두었습니다(2026-12-17 개발자 답).
-// 방법: 열 학생 id를 기억하고, 창 내용을 그린 뒤 번호 칸에 지금 번호를 넣고 창을 엽니다. 오늘 방문은 연 뒤에 서버에서 읽어 그립니다.
+// 방법: 열 학생 id를 기억하고, 창 내용을 그린 뒤 번호 칸에 지금 번호를 넣고 앞의 번호 오류 문구를 지운 뒤 창을 엽니다. 오늘 방문은 연 뒤에 서버에서 읽어 그립니다.
 function openStudentDialog(id) {
   dialogStudentId = id;
   const student = students.find((s) => s.id === id);
   phoneInput.value = student && student.phone ? student.phone : '';
+  phoneError.textContent = '';
   drawStudentDialog();
   studentDialog.showModal();
   loadToday(id);
@@ -666,30 +669,46 @@ function addTodayRow(inTime, outTime) {
 
 // 목적: 정보 창에서 고친 오늘 방문을 저장합니다.
 // 이유: 저장은 그날 목록을 통째로 바꿉니다. 창을 연 사이 출석 기기로 들어온 출석을 덮어쓰면 그 출석이 말없이 사라지므로 막습니다(2026-12-17 개발자 답).
-// 방법: 등원이 빈 줄은 빼고, 모두 비었으면 confirm으로 묻습니다. 저장 직전에 오늘 방문을 다시 읽어 창을 열 때와 다르면 저장하지 않고 다시 열라고 알립니다. 같으면 /api/records/edit로 보내 새 상태를 그리고, 서버가 순서나 형식을 거절하면 그 사유를 창 안에 보입니다. 저장한 목록이 다음 비교의 기준입니다. 저장하는 동안 다시 누르면 무시합니다. 두 번째 누름이 첫 저장을 새 출석으로 잘못 볼 수 있어서입니다.
+// 방법: 등원이 빈 줄은 빼고, 모두 비었으면 confirm으로 묻습니다. 저장 직전에 오늘 방문을 다시 읽어 창을 열 때와 다르면 저장하지 않고 다시 열라고 알립니다. 같으면 /api/records/edit로 보내 새 상태를 그리고, 서버가 순서나 형식을 거절하면 그 사유를 창 안에 보입니다. 저장한 목록이 다음 비교의 기준입니다. 저장하는 동안 다시 누르면 무시합니다. 두 번째 누름이 첫 저장을 새 출석으로 잘못 볼 수 있어서입니다. 저장했으면 true, 아니면 false를 돌려줘 창을 닫을 때 닫아도 되는지 알 수 있게 합니다.
 async function saveToday() {
   const opened = todayOpened;
-  if (!opened || todaySaving) return;
-  const visits = [...todayRowsEl.children]
-    .map((row) => ({ in: row.querySelector('[data-role="in"]').value, out: row.querySelector('[data-role="out"]').value || null }))
-    .filter((v) => v.in !== '');
-  if (visits.length === 0 && !confirm('오늘 기록을 모두 지울까요?')) return;
+  if (!opened || todaySaving) return false;
+  const visits = readTodayRows();
+  if (visits.length === 0 && !confirm('오늘 기록을 모두 지울까요?')) return false;
   todayError.textContent = '';
   todaySaving = true;
   try {
     const current = await fetchVisits(opened.date, opened.id);
     if (JSON.stringify(current) !== JSON.stringify(opened.visits)) {
       todayError.textContent = TODAY_CHANGED;
-      return;
+      return false;
     }
     applyState(await api('/api/records/edit', { date: opened.date, id: opened.id, visits }));
     if (todayOpened === opened) todayOpened = { ...opened, visits };
     showToast('시각을 저장했어요.', 2500, 'info');
+    return true;
   } catch (e) {
     todayError.textContent = e.message;
+    return false;
   } finally {
     todaySaving = false;
   }
+}
+
+// 목적: 정보 창의 오늘 시각 줄을 방문 목록({ in, out })으로 읽습니다.
+// 이유: 저장(saveToday)과 "고친 시각이 있는지" 확인(todayDirty)이 같은 목록을 만들어야 비교가 어긋나지 않습니다.
+// 방법: 줄마다 등원과 하원 입력값을 읽고, 하원이 비면 null로 둡니다. 등원이 빈 줄은 뺍니다.
+function readTodayRows() {
+  return [...todayRowsEl.children]
+    .map((row) => ({ in: row.querySelector('[data-role="in"]').value, out: row.querySelector('[data-role="out"]').value || null }))
+    .filter((v) => v.in !== '');
+}
+
+// 목적: 정보 창의 오늘 시각 줄이 창을 열 때 읽은 방문과 달라졌는지 알려 줍니다.
+// 이유: 시각을 고치고 "시각 저장" 없이 닫으면 고친 것이 사라지므로, 닫을 때 물어야 하는지 가립니다.
+// 방법: 열 때 기억한 방문(todayOpened.visits)과 지금 줄의 목록을 JSON 문자열로 비교합니다. 아직 읽지 못했으면 달라진 것이 없다고 봅니다.
+function todayDirty() {
+  return todayOpened !== null && JSON.stringify(readTodayRows()) !== JSON.stringify(todayOpened.visits);
 }
 
 // 목적: 학생 창의 제목과 반 체크 상자를 그립니다.
@@ -715,14 +734,41 @@ function drawStudentDialog() {
   studentNoClass.hidden = state.classes.length > 0;
 }
 
-// 목적: 학생 창의 번호를 저장합니다.
-// 이유: 번호가 있어야 출석 기기로 출석할 수 있습니다. 같은 번호를 쓰는 형제자매도 있어서 막지 않고 알리기만 합니다.
-// 방법: /api/phone에 보내고, 서버가 같은 번호가 있다고 하면 안내를 띄웁니다.
+// 목적: 학생 창의 번호를 저장합니다. "번호 저장", Enter, 창을 닫을 때가 모두 이 함수를 씁니다.
+// 이유: 번호가 있어야 출석 기기로 출석할 수 있습니다. 같은 번호를 쓰는 형제자매도 있어서 막지 않고 알리기만 합니다. 서버가 거절한 사유는 토스트가 아니라 창 안(번호 칸 아래)에 보여야, 창을 닫으려던 교사가 창이 왜 안 닫히는지 봅니다(2026-12-23 R4).
+// 방법: /api/phone에 보내 새 상태를 그립니다. 서버가 같은 번호가 있다고 하면 안내를 띄웁니다. 저장되면 번호 칸을 서버가 다듬은 번호(숫자만)로 바꿔, 같은 번호를 다시 보내지 않게 합니다. 저장했으면 응답을, 거절당했으면 null을 돌려줍니다.
 async function savePhone() {
-  const data = await act('/api/phone', { id: dialogStudentId, phone: phoneInput.value });
-  if (!data) return;
+  phoneError.textContent = '';
+  let data;
+  try {
+    data = await api('/api/phone', { id: dialogStudentId, phone: phoneInput.value });
+  } catch (e) {
+    phoneError.textContent = e.message;
+    return null;
+  }
+  applyState(data);
+  const student = students.find((s) => s.id === dialogStudentId);
+  phoneInput.value = student && student.phone ? student.phone : '';
   if (data.duplicatePhone) showToast('같은 번호의 학생이 있어요. 형제자매라면 그대로 두셔도 돼요.', 6000, 'info');
   else showToast('번호를 저장했어요.', 2500, 'info');
+  return data;
+}
+
+// 목적: 정보 창을 닫습니다. "닫기"와 Esc가 모두 이 함수로 옵니다.
+// 이유: 원장은 저장 버튼이 없다고 여겨 번호를 쓰고 그냥 "닫기"를 눌렀고, 번호가 말없이 사라졌습니다(2026-12-23 R4). 반은 체크 즉시 저장되니, 번호도 닫을 때 저장합니다. 오늘 시각은 저장이 그날 기록을 통째로 바꾸고 덮어쓰기 방어가 있어서, 말없이 저장하지 않고 묻습니다(개발자 답 2026-12-23).
+// 방법: 번호 칸이 비어 있지 않고 저장된 번호와 다르면 savePhone을 부르고, 거절당하면 창을 닫지 않습니다(사유는 창 안에 보임). 번호 칸을 비운 채 닫는 것은 지우려는 뜻으로 보지 않습니다. 지우려면 "번호 저장"입니다. 오늘 시각이 달라졌으면 confirm으로 묻고, 확인이면 saveToday로 저장하며 저장하지 못하면 닫지 않고, 취소면 저장하지 않고 닫습니다. 처리 중에 다시 불리면 무시합니다.
+async function closeStudentDialog() {
+  if (studentClosing) return;
+  studentClosing = true;
+  try {
+    const student = students.find((s) => s.id === dialogStudentId);
+    const typed = phoneInput.value.trim();
+    if (student && typed !== '' && typed !== (student.phone ?? '') && !(await savePhone())) return;
+    if (todayDirty() && confirm("저장하지 않은 시각이 있어요.\n저장할까요? '취소'를 누르면 저장하지 않고 닫아요.") && !(await saveToday())) return;
+    studentDialog.close();
+  } finally {
+    studentClosing = false;
+  }
 }
 
 // 목적: 학생 창의 반 체크 상자가 바뀌면 바로 저장합니다.
@@ -1645,8 +1691,14 @@ classFilterEl.addEventListener('change', () => {
   render();
 });
 for (const close of document.querySelectorAll('[data-close]')) {
-  close.addEventListener('click', () => close.closest('dialog').close());
+  // 정보 창은 닫을 때 번호와 시각을 챙겨야 해서 따로 닫습니다
+  if (close.closest('dialog') === studentDialog) close.addEventListener('click', closeStudentDialog);
+  else close.addEventListener('click', () => close.closest('dialog').close());
 }
+studentDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  closeStudentDialog();
+});
 
 document.getElementById('carried-why').addEventListener('click', () => whyDialog.showModal());
 document.getElementById('phone-save').addEventListener('click', savePhone);

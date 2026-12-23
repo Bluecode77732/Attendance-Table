@@ -638,6 +638,135 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     await board.evaluate(`document.getElementById('student-dialog').close()`);
   });
 
+  // 목적: 정보 창을 "닫기"와 Esc로 닫는 시험들이 함께 쓰는 도구입니다.
+  // 이유: 번호와 오늘 시각을 쓰고 저장 버튼 없이 닫는 원장의 손동작(2026-12-23 피드백)을 실제 마우스와 키 입력으로 재현합니다.
+  // 방법: 오늘 시각 도구에 서버의 번호 읽기, 번호 칸 쓰기, 실제 클릭, 실제 Esc, confirm 답 정하기를 더합니다.
+  const infoTools = async () => {
+    const t = await todayTools();
+    const student = async () => (await api.teacher('/api/state')).json.students.find((s) => s.id === t.id);
+    return {
+      ...t,
+      phone: async () => (await student()).phone,
+      rev: async () => (await api.teacher('/api/state')).json.rev,
+      phoneValue: () => board.evaluate(`document.getElementById('phone-input').value`),
+      phoneError: () => board.evaluate(`document.getElementById('phone-error').textContent`),
+      dialogOpen: () => board.evaluate(`document.getElementById('student-dialog').open`),
+      typePhone: async (text) => {
+        await board.evaluate(`{ const i = document.getElementById('phone-input'); i.focus(); i.select(); }`);
+        await board.send('Input.insertText', { text });
+      },
+      answerConfirm: (answer) => board.evaluate(`{ window.askedConfirm = []; window.confirm = (text) => { window.askedConfirm.push(text); return ${answer}; }; }`),
+      asked: () => board.evaluate(`window.askedConfirm`),
+      clickClose: async () => {
+        const box = await board.evaluate(`(() => { const r = document.querySelector('#student-dialog [data-close]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+        for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await board.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
+        await wait(900);
+      },
+      pressEsc: async () => {
+        await board.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await board.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await wait(900);
+      },
+    };
+  };
+
+  it('정보 창에서 번호를 쓰고 번호 저장 없이 닫기나 Esc로 닫아도 번호가 저장돼요', async () => {
+    const t = await infoTools();
+    const original = await t.phone();
+    try {
+      await t.open();
+      await t.typePhone('010-2222-3333');
+      await t.clickClose();
+      assert.equal(await t.dialogOpen(), false, '저장되면 창이 닫혀요');
+      assert.equal(await t.phone(), '01022223333', '닫기만 눌러도 번호가 저장돼요');
+
+      await t.open();
+      assert.equal(await t.phoneValue(), '01022223333', '다시 열면 저장된 번호가 보여요');
+      await t.typePhone('01044445555');
+      await t.pressEsc();
+      assert.equal(await t.dialogOpen(), false);
+      assert.equal(await t.phone(), '01044445555', 'Esc로 닫아도 번호가 저장돼요');
+    } finally {
+      await api.teacher('/api/phone', { id: t.id, phone: original });
+    }
+  });
+
+  it('정보 창에서 잘못된 번호는 창 안에 사유를 보이고 닫히지 않으며, 바뀐 것이 없으면 요청 없이 닫혀요', async () => {
+    const t = await infoTools();
+    const original = await t.phone();
+    await t.open();
+    await t.typePhone('123');
+    await t.clickClose();
+    assert.equal(await t.dialogOpen(), true, '저장하지 못하면 창이 열린 채 남아요');
+    assert.match(await t.phoneError(), /숫자 9~11자리/, '사유가 창 안에 보여요');
+    assert.equal(await t.phone(), original, '잘못된 번호는 저장되지 않아요');
+    await t.pressEsc();
+    assert.equal(await t.dialogOpen(), true, 'Esc도 같은 이유로 닫히지 않아요');
+
+    await t.typePhone(original);
+    const rev = await t.rev();
+    await t.clickClose();
+    assert.equal(await t.dialogOpen(), false, '번호를 되돌리면 닫혀요');
+    assert.equal(await t.rev(), rev, '바뀐 것이 없으면 서버에 쓰지 않아요');
+    assert.equal(await t.phone(), original);
+
+    await t.open();
+    assert.equal(await t.phoneError(), '', '다시 열면 앞의 사유는 지워져요');
+    await board.evaluate(`document.getElementById('phone-input').value = ''`);
+    await t.clickClose();
+    assert.equal(await t.dialogOpen(), false);
+    assert.equal(await t.phone(), original, '번호 칸을 비운 채 닫아도 번호는 지워지지 않아요. 지우려면 번호 저장이에요');
+  });
+
+  it('정보 창에서 고친 시각을 시각 저장 없이 닫으려 하면 먼저 묻고, 저장하거나 저장하지 않고 닫아요', async () => {
+    const t = await infoTools();
+    try {
+      await api.teacher('/api/records/edit', { date: (await api.teacher('/api/state')).json.today, id: t.id, visits: [] });
+      await t.open();
+      await t.answerConfirm(true);
+      await t.setIn('00:07');
+      await t.clickClose();
+      assert.equal((await t.asked()).length, 1);
+      assert.match((await t.asked())[0], /저장하지 않은 시각이 있어요/);
+      assert.equal(await t.dialogOpen(), false);
+      assert.deepEqual(await t.visits(), [{ in: '00:07', out: null }], '저장을 고르면 저장하고 닫아요');
+
+      await t.open();
+      await t.answerConfirm(false);
+      await t.setIn('00:09');
+      await t.pressEsc();
+      assert.equal((await t.asked()).length, 1, 'Esc도 같이 물어요');
+      assert.equal(await t.dialogOpen(), false);
+      assert.deepEqual(await t.visits(), [{ in: '00:07', out: null }], '취소를 고르면 저장하지 않고 닫아요');
+
+      await t.open();
+      await t.answerConfirm(true);
+      await t.clickClose();
+      assert.deepEqual(await t.asked(), [], '고친 것이 없으면 묻지 않아요');
+      assert.equal(await t.dialogOpen(), false);
+
+      await t.open();
+      await t.answerConfirm(true);
+      await t.setOut('00:00');
+      await t.clickClose();
+      assert.equal((await t.asked()).length, 1);
+      assert.equal(await t.dialogOpen(), true, '저장하지 못하면 창이 열린 채 남아요');
+      assert.match(await t.error(), /하원 시각이 등원 시각보다 빠릅니다/, '사유가 창 안에 보여요');
+      assert.deepEqual(await t.visits(), [{ in: '00:07', out: null }]);
+    } finally {
+      await board.evaluate(`document.getElementById('student-dialog').close()`);
+      await api.teacher('/api/records/edit', { date: (await api.teacher('/api/state')).json.today, id: t.id, visits: [] });
+    }
+  });
+
+  it('정보 창의 반 아래에 체크하면 바로 저장된다는 안내가 있어요', async () => {
+    const t = await infoTools();
+    await t.open();
+    assert.equal(await board.evaluate(`document.getElementById('student-classes-note').textContent`), '체크하면 바로 저장돼요.');
+    assert.equal(await board.evaluate(`document.getElementById('student-classes-note').nextElementSibling.id`), 'student-classes', '반 체크 상자 바로 위에 있어요');
+    await board.evaluate(`document.getElementById('student-dialog').close()`);
+  });
+
   it('퇴원 처리하면 현황판에서 빠지고 퇴원생 목록에 나와요', async () => {
     await board.evaluate(`[...document.querySelectorAll('.cell[data-id]')].find((c) => c.textContent.includes('사아자')).querySelector('[data-act="info"]').click()`);
     await board.evaluate(`document.getElementById('student-leave').click()`);
