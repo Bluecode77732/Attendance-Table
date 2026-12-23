@@ -1,4 +1,4 @@
-// 목적: 학원 명부(.xlsx)를 읽고 고쳐 쓰는 엑셀 엔진입니다. 시트 칸 읽기와 쓰기, 공유 문자열, 텍스트 서식 더하기, 줄 밀기와 병합 옮기기, 블록 본뜨기, 다룰 줄 모르는 것 찾기를 맡습니다.
+// 목적: 학원 명부(.xlsx)를 읽고 고쳐 쓰는 엑셀 엔진입니다. 시트 칸 읽기와 쓰기, 공유 문자열, 텍스트 서식 더하기, 위아래 테두리 바꾸기, 줄 밀기와 병합 옮기기, 블록 본뜨기, 다룰 줄 모르는 것 찾기를 맡습니다.
 // 사용처: 명부 규칙(lib/register.ts)과 연동 실행(lib/sync.ts)이 부릅니다. tests/workbook.test.js와 tests/register.test.js가 시험합니다.
 // 근거: DEC-23을 채우는 엑셀 라이브러리가 없어(ACADEMY-REGISTER §4) 내장 zlib로 직접 짭니다. 원장 파일의 서식을 지키려고 고친 시트와 공유 문자열, 스타일만 다시 쓰고 나머지 항목은 lib/zip.ts가 바이트 그대로 옮깁니다. 파일 읽기와 쓰기(fs)는 부르는 쪽이 합니다.
 
@@ -45,6 +45,8 @@ export interface Workbook {
   readonly addedStrings: string[]; // 새로 더한 <si>
   readonly xfs: string[]; // cellXfs의 <xf> 원문
   readonly addedXfs: string[];
+  readonly borders: string[]; // borders의 <border> 원문
+  readonly addedBorders: string[];
   readonly mainPath: string; // 통합 문서 부분(xl/workbook.xml). 정의된 이름이 여기에 있습니다
   readonly changed: Set<string>; // texts에서 고친 부분. 저장할 때 다시 씁니다
   sstPath: string | null;
@@ -211,7 +213,7 @@ function relsPath(part: string): string {
 
 // 목적: 엑셀 파일(zip 바이트)을 열어 시트 목록, 공유 문자열, 칸 서식 목록을 읽습니다.
 // 이유: 명부를 읽거나 고치기 전에 어느 부분이 어느 시트인지 알아야 합니다.
-// 방법: zip 목록을 읽고, _rels/.rels에서 통합 문서를, 그 관계 파일에서 시트(통합 문서의 순서대로)와 공유 문자열, 스타일을 찾습니다. 공유 문자열은 <si>마다 글자와 서식 없는 글자인지를, 스타일은 cellXfs의 <xf>를 원문으로 둡니다. 통합 문서 부분의 경로(mainPath)는 정의된 이름을 옮길 때 씁니다. 시트 내용은 openSheet에서 읽습니다.
+// 방법: zip 목록을 읽고, _rels/.rels에서 통합 문서를, 그 관계 파일에서 시트(통합 문서의 순서대로)와 공유 문자열, 스타일을 찾습니다. 공유 문자열은 <si>마다 글자와 서식 없는 글자인지를, 스타일은 cellXfs의 <xf>와 borders의 <border>를 원문으로 둡니다. 통합 문서 부분의 경로(mainPath)는 정의된 이름을 옮길 때 씁니다. 시트 내용은 openSheet에서 읽습니다.
 export async function openWorkbook(bytes: Buffer): Promise<Workbook> {
   const entries = readZip(bytes);
   const base = { entries, texts: new Map<string, string>() };
@@ -234,6 +236,8 @@ export async function openWorkbook(bytes: Buffer): Promise<Workbook> {
     addedStrings: [],
     xfs: [],
     addedXfs: [],
+    borders: [],
+    addedBorders: [],
     mainPath: main.target,
     changed: new Set(),
     sstPath: rels.find((r) => r.type.endsWith('/sharedStrings'))?.target ?? null,
@@ -247,8 +251,11 @@ export async function openWorkbook(bytes: Buffer): Promise<Workbook> {
     }
   }
   if (book.stylesPath) {
-    const cellXfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(await partText(book, book.stylesPath));
+    const stylesXml = await partText(book, book.stylesPath);
+    const cellXfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(stylesXml);
     for (const m of (cellXfs?.[1] ?? '').matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)) book.xfs.push(m[0]);
+    const borders = /<borders\b[^>]*>([\s\S]*?)<\/borders>/.exec(stylesXml);
+    for (const m of (borders?.[1] ?? '').matchAll(/<border\b[^>]*?(?:\/>|>[\s\S]*?<\/border>)/g)) book.borders.push(m[0]);
   }
   return book;
 }
@@ -443,6 +450,84 @@ export function textStyle(book: Workbook, style: number): number {
   book.xfs.push(xf);
   book.addedXfs.push(xf);
   return book.xfs.length - 1;
+}
+
+export type BorderEdge = 'top' | 'bottom';
+
+// <border> 안 요소의 순서. 엑셀은 이 순서가 아니면 파일을 고쳐야 한다고 합니다
+const BORDER_ORDER = ['left', 'start', 'right', 'end', 'top', 'bottom', 'diagonal', 'vertical', 'horizontal'];
+
+// 목적: <border> 원문을 속성과 안의 요소(이름, 원문) 목록으로 나눕니다.
+// 이유: 위나 아래 선 하나만 바꾸고 나머지 선(왼쪽, 오른쪽, 대각선)은 원문 그대로 둬야 합니다.
+// 방법: 여는 태그의 속성 글자와, 안의 최상위 요소를 차례로 읽습니다. 모양이 다르면 읽을 수 없는 파일로 봅니다.
+function splitBorder(xml: string): { attrs: string; edges: [string, string][] } {
+  const m = /^<border\b([^>]*?)(?:\/>|>([\s\S]*)<\/border>)$/.exec(xml);
+  if (!m) throw invalid('엑셀 파일의 테두리 서식을 읽을 수 없습니다.');
+  const edges = [...(m[2] ?? '').matchAll(/<([\w:]+)\b[^>]*?(?:\/>|>[\s\S]*?<\/\1>)/g)].map((e): [string, string] => [e[1], e[0]]);
+  return { attrs: m[1], edges };
+}
+
+// 목적: 칸 서식의 테두리 번호를 구합니다.
+// 이유: 칸 서식(<xf>)은 테두리를 borders 목록의 번호로 가리킵니다.
+// 방법: <xf>의 borderId, 없으면 0입니다.
+function xfBorderId(xf: string): number {
+  return Number(attrOf(parseAttrs(/^<xf\b([^>]*)/.exec(xf)?.[1] ?? ''), 'borderId') ?? 0);
+}
+
+// 목적: 칸 서식 하나의 위나 아래 선을 원문(<bottom style="thick">…</bottom>)으로 읽습니다.
+// 이유: 명부 규칙이 굵은 선이 어느 줄에 있는지 보고, 학교급 경계에 맞출 선의 모양을 원장 명부에서 가져와야 합니다(2026-12-23 요청 3).
+// 방법: style번 <xf>의 borderId로 <border>를 찾아 그 요소의 원문을 돌려줍니다. 서식이나 요소가 없으면 빈 글자입니다.
+export function borderEdge(book: Workbook, style: number, edge: BorderEdge): string {
+  const xf = book.xfs[style];
+  const border = xf === undefined ? undefined : book.borders[xfBorderId(xf)];
+  if (border === undefined) return '';
+  return splitBorder(border).edges.find(([name]) => name === edge)?.[1] ?? '';
+}
+
+// 목적: 칸 서식 하나에서 위나 아래 선만 바꾼 서식 번호를 돌려줍니다.
+// 이유: 학생을 넣은 뒤 굵은 선을 학교급 경계로 옮길 때 글꼴, 채우기, 다른 선은 그 칸 그대로여야 합니다(2026-12-23 요청 3).
+// 방법: edgeXml(다른 요소의 원문이어도 됨)의 태그 이름을 edge로 바꿉니다. 빈 글자면 선이 없는 <edge/>입니다. 이미 그 선이면 style을 그대로 돌려줍니다. 아니면 원래 <border>에서 그 요소만 바꾸거나(없으면 BORDER_ORDER 자리에 넣고) 똑같은 <border>가 있으면 그 번호를, 없으면 borders 끝에 더한 번호를 borderId로 씁니다. <xf>도 똑같은 것이 있으면 그 번호, 없으면 cellXfs 끝에 더합니다.
+export function withBorderEdge(book: Workbook, style: number, edge: BorderEdge, edgeXml: string): number {
+  const base = book.xfs[style];
+  const border = base === undefined ? undefined : book.borders[xfBorderId(base)];
+  if (base === undefined || border === undefined) throw invalid('엑셀 파일의 칸 서식을 찾을 수 없습니다.');
+  const element = edgeXml ? edgeXml.replace(/^<[\w:]+/, `<${edge}`).replace(/<\/[\w:]+>$/, `</${edge}>`) : `<${edge}/>`;
+  const { attrs: borderAttrs, edges } = splitBorder(border);
+  const current = edges.find(([name]) => name === edge)?.[1] ?? '';
+  if (current === element || (!current && element === `<${edge}/>`)) return style;
+  const next = edges.filter(([name]) => name !== edge);
+  const at = next.findIndex(([name]) => BORDER_ORDER.indexOf(name) > BORDER_ORDER.indexOf(edge));
+  next.splice(at < 0 ? next.length : at, 0, [edge, element]);
+  const borderXml = `<border${borderAttrs}>${next.map(([, xml]) => xml).join('')}</border>`;
+  let borderId = book.borders.indexOf(borderXml);
+  if (borderId < 0) {
+    book.borders.push(borderXml);
+    book.addedBorders.push(borderXml);
+    borderId = book.borders.length - 1;
+  }
+  const m = /^<xf\b([^>]*?)\/?>([\s\S]*?)(?:<\/xf>)?$/.exec(base);
+  if (!m) throw invalid('엑셀 파일의 칸 서식을 읽을 수 없습니다.');
+  const attrs = parseAttrs(m[1]);
+  setAttr(attrs, 'borderId', String(borderId));
+  setAttr(attrs, 'applyBorder', '1');
+  const xf = m[2] ? `<xf${attrsXml(attrs)}>${m[2]}</xf>` : `<xf${attrsXml(attrs)}/>`;
+  const found = book.xfs.indexOf(xf);
+  if (found >= 0) return found;
+  book.xfs.push(xf);
+  book.addedXfs.push(xf);
+  return book.xfs.length - 1;
+}
+
+// 목적: 있는 칸의 서식 번호만 바꿉니다.
+// 이유: 테두리를 고칠 때 칸 값(공유 문자열, 값 메타데이터)은 건드리지 않아야 합니다. setCell은 값을 다시 씁니다.
+// 방법: 그 칸이 없으면 부르는 쪽의 잘못이라 멈춥니다. s를 바꾸고(0이면 뺌) 시트를 고친 것으로 표시합니다.
+export function setCellStyle(book: Workbook, sheet: Sheet, ref: string, style: number): void {
+  const { col, row } = parseRef(ref);
+  if (!(Number.isInteger(style) && style >= 0 && style < book.xfs.length)) throw new Error(`${ref}: 없는 칸 서식입니다.`);
+  const cell = sheet.rows.find((r) => r.r === row)?.cells.find((c) => c.col === col);
+  if (!cell) throw new Error(`${ref}: 서식을 바꿀 칸이 없습니다.`);
+  setAttr(cell.attrs, 's', style === 0 ? null : String(style));
+  sheet.dirty = true;
 }
 
 // 정의된 이름의 한 조각: 시트 이름(작은따옴표로 싸거나 그대로)!칸, 범위, 줄 범위($1:$2), 열 범위($A:$B)
@@ -675,7 +760,7 @@ function sheetXml(sheet: Sheet): string {
 
 // 목적: 고친 통합 문서를 엑셀 파일(zip 바이트)로 씁니다.
 // 이유: 원장 파일에서 고친 부분만 바꾸고 나머지는 바이트 그대로 둬야 합니다.
-// 방법: 고친 시트마다 unknownParts를 다시 봐서 모르는 것이 있으면 쓰지 않습니다(invalid). 고친 시트는 sheetXml로, 공유 문자열은 원래 XML 끝에 새 <si>를 붙이고 uniqueCount를 고쳐, 스타일은 cellXfs 끝에 새 <xf>를 붙이고 count를 고쳐 바꿉니다. 정의된 이름을 옮긴 통합 문서 부분(changed)은 고친 글자 그대로 씁니다. 나머지 항목은 writeZip이 원래 바이트로 옮깁니다. 같은 book을 두 번 저장해도 결과가 같습니다.
+// 방법: 고친 시트마다 unknownParts를 다시 봐서 모르는 것이 있으면 쓰지 않습니다(invalid). 고친 시트는 sheetXml로, 공유 문자열은 원래 XML 끝에 새 <si>를 붙이고 uniqueCount를 고쳐, 스타일은 borders 끝에 새 <border>를, cellXfs 끝에 새 <xf>를 붙이고 각 count를 고쳐 바꿉니다. 정의된 이름을 옮긴 통합 문서 부분(changed)은 고친 글자 그대로 씁니다. 나머지 항목은 writeZip이 원래 바이트로 옮깁니다. 같은 book을 두 번 저장해도 결과가 같습니다.
 export async function saveWorkbook(book: Workbook): Promise<Buffer> {
   const setPart = (name: string, xml: string) => {
     const entry = book.entries.find((e) => e.name === name);
@@ -695,9 +780,14 @@ export async function saveWorkbook(book: Workbook): Promise<Buffer> {
     xml = xml.replace(/(<sst\b[^>]*?\buniqueCount=")\d+(")/, (_, open: string, close: string) => open + book.strings.length + close);
     setPart(book.sstPath, xml);
   }
-  if (book.addedXfs.length && book.stylesPath) {
-    const xml = (await partText(book, book.stylesPath)).replace(/(<cellXfs\b[^>]*>)([\s\S]*?)(<\/cellXfs>)/, (_, open: string, inner: string, close: string) =>
-      open.replace(/\bcount="\d+"/, `count="${book.xfs.length}"`) + inner + book.addedXfs.join('') + close);
+  if ((book.addedXfs.length || book.addedBorders.length) && book.stylesPath) {
+    const append = (xml: string, tag: string, added: string[], count: number) => (added.length
+      ? xml.replace(new RegExp(`(<${tag}\\b[^>]*>)([\\s\\S]*?)(</${tag}>)`), (_, open: string, inner: string, close: string) =>
+        open.replace(/\bcount="\d+"/, `count="${count}"`) + inner + added.join('') + close)
+      : xml);
+    let xml = await partText(book, book.stylesPath);
+    xml = append(xml, 'borders', book.addedBorders, book.borders.length);
+    xml = append(xml, 'cellXfs', book.addedXfs, book.xfs.length);
     setPart(book.stylesPath, xml);
   }
   return writeZip(book.entries);

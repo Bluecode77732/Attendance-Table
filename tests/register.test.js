@@ -51,6 +51,44 @@ const text = (book, sheet, ref) => {
   return v.kind === 'text' ? v.text : v.kind === 'empty' ? '' : v;
 };
 
+// 목적: 정한 줄의 학생 칸에 굵은 아래 선을 건 가짜 명부(블록 하나, 2026-12-14)를 만듭니다.
+// 이유: 원장 명부처럼 학년이나 학교급 경계에 굵은 선이 있는 명부에 학생을 넣어 선이 어디로 가는지 봐야 합니다(2026-12-23 요청 3).
+// 방법: 스타일에 굵은 아래 선(2번)과 굵은 위 선(3번) 테두리를 더하고, 칸 서식 3·4·5번을 본뜬 굵은 아래 선 서식 6·7·8번과 4·5번을 본뜬 굵은 위 선 서식 9·10번을 더합니다. leftEnds 줄의 A~D열, rightEnds 줄의 M~R열 칸을 굵은 아래 선 서식으로 바꿉니다.
+function thickBoundaryParts(left, right, leftEnds, rightEnds) {
+  const thin = (edge) => `<${edge} style="thin"><color indexed="64"/></${edge}>`;
+  const thick = (edge) => `<${edge} style="thick"><color indexed="64"/></${edge}>`;
+  const border = (top, bottom) => `<border>${thin('left')}${thin('right')}${top}${bottom}<diagonal/></border>`;
+  const parts = fakeRegisterParts({ blocks: [{ date: '2026-12-14', left, right, leftTimes: ['15:00\n17:00'] }] });
+  return withPart(withPart(parts, 'xl/styles.xml', (xml) => {
+    const xfs = [...xml.matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]).slice(1); // 첫 것은 cellStyleXfs
+    const withBorder = (s, id) => xfs[s].replace('borderId="1"', `borderId="${id}"`);
+    return xml
+      .replace(/<borders count="2">([\s\S]*?)<\/borders>/, (_, inner) => `<borders count="4">${inner}${border(thin('top'), thick('bottom'))}${border(thick('top'), thin('bottom'))}</borders>`)
+      .replace(/<cellXfs count="6">([\s\S]*?)<\/cellXfs>/, (_, inner) => `<cellXfs count="11">${inner}${[3, 4, 5].map((s) => withBorder(s, 2)).join('')}${[4, 5].map((s) => withBorder(s, 3)).join('')}</cellXfs>`);
+  }), SHEET1, (xml) => xml.replace(/<c r="([A-Z]+)(\d+)" s="([345])"/g, (whole, c, r, s) => {
+    const col = c.charCodeAt(0) - 64;
+    const hit = (col <= 4 && leftEnds.includes(Number(r))) || (col >= 13 && col <= 18 && rightEnds.includes(Number(r)));
+    return hit ? `<c r="${c}${r}" s="${Number(s) + 3}"` : whole;
+  }));
+}
+
+// 목적: 아래 선이 굵은(medium, thick) 줄 번호를 모읍니다.
+// 이유: 굵은 선이 어느 학생 줄 아래에 있는지 한눈에 비교합니다.
+// 방법: from~to 줄에서 cols 중 하나라도 굵으면 그 줄을 넣고, 그 줄은 cols 모두가 굵은지 함께 확인합니다.
+function heavyRows(book, sheet, cols, from, to) {
+  const rows = [];
+  for (let r = from; r <= to; r++) {
+    const heavy = cols.map((c) => /style="(medium|thick)"/.test(wb.borderEdge(book, wb.readCell(book, sheet, `${c}${r}`).style, 'bottom')));
+    if (!heavy.some(Boolean)) continue;
+    assert.ok(heavy.every(Boolean), `${r}번 줄의 굵은 선이 열마다 달라요: ${heavy}`);
+    rows.push(r);
+  }
+  return rows;
+}
+
+const rightStyles = (book, sheet) => [3, 4, 5, 6, 7, 8, 9, 10].flatMap((r) => ['M', 'N', 'O', 'P', 'Q', 'R'].map((c) => wb.readCell(book, sheet, `${c}${r}`).style));
+const fillOf = (book, style) => /fillId="\d+"/.exec(book.xfs[style])[0];
+
 // 짝짓기 시험용 명부: 최근 블록에서 '라온'이 '새봄'으로 바뀌었고 '해솔'이 새로 들어왔습니다.
 // 같은 부(초등부)에 '나래(초3)', '나래(초5)'가 있고, '한별'은 양쪽 부에 있습니다.
 const OLD_LEFT = [['G1', '가온'], ['G3', '나래(초3)'], ['G3', '한별'], ['G5', '나래(초5)'], ['G5', '다솜'], ['G6', '라온']];
@@ -268,6 +306,63 @@ describe('학년 순서 자리', () => {
     const rowTag = (r) => new RegExp(`<row r="${r}"([^>]*?)/?>`).exec(xml)[1];
     assert.equal(rowTag(9), rowTag(8), '늘린 줄은 마지막 학생 줄과 같은 높이');
     assert.equal(wb.readCell(book, sheet, 'N9').style, wb.readCell(book, sheet, 'N8').style);
+  });
+
+  it('학생을 넣으면 그 부의 굵은 선을 초·중·고가 바뀌는 곳에만 둬요(2026-12-23 요청 3)', async () => {
+    // 원장 명부처럼 학년이 바뀌는 줄마다 굵은 아래 선이 있는 명부입니다.
+    const left = [['G1', '가온'], ['G1', '나래'], ['G3', '다솜'], ['G6', '라온'], ['M2', '마루']];
+    const right = [['M1', '바다', '새솔중'], ['M3', '사랑', '새솔중'], ['H1', '아라', '푸른고'], ['H2', '여름', '푸른고']];
+    const { book, layout, sheet } = await open(thickBoundaryParts(left, right, [4, 5, 6, 7], [3, 4, 5, 6]));
+    const rightBefore = rightStyles(book, sheet);
+    const placed = reg.placeStudent(book, layout, '2026-12-14', { id: 80, name: '새봄', leftOn: null }, '초', 'G2');
+    // 왼쪽 부: G1 G1 [G2 새봄] G3 G6 | M2. 굵은 선은 초·중 경계(G6 아래)와 부의 끝(M2 아래)
+    assert.deepEqual([3, 4, 5, 6, 7, 8].map((r) => text(book, sheet, `A${r}`)), ['G1', 'G1', 'G2', 'G3', 'G6', 'M2']);
+    assert.deepEqual(heavyRows(book, sheet, ['A', 'B', 'C', 'D'], 3, 9), [7, 8]);
+    assert.deepEqual(rightStyles(book, sheet), rightBefore, '다른 부의 칸 서식은 그대로');
+    assert.equal(wb.readCell(book, sheet, 'B4').style === wb.readCell(book, sheet, 'B5').style, false, '줄마다 다른 채우기는 그대로');
+    assert.equal(fillOf(book, wb.readCell(book, sheet, 'B4').style), 'fillId="3"');
+    reg.placeStudent(book, placed, '2026-12-14', { id: 81, name: '새솔', leftOn: null }, '중', 'M2');
+    // 오른쪽 부: M1 [M2 새솔] M3 | H1 H2. 굵은 선은 중·고 경계(M3 아래)와 부의 끝
+    assert.deepEqual([3, 4, 5, 6, 7].map((r) => text(book, sheet, `M${r}`)), ['M1', 'M2', 'M3', 'H1', 'H2']);
+    assert.deepEqual(heavyRows(book, sheet, ['M', 'N', 'O', 'P', 'Q', 'R'], 3, 8), [5, 7]);
+    assert.deepEqual(heavyRows(book, sheet, ['A', 'B', 'C', 'D'], 3, 9), [7, 8], '왼쪽 부는 그대로');
+    // 저장하고 다시 열어도 같아요.
+    const again = await wb.openWorkbook(await wb.saveWorkbook(book));
+    const sheet2 = await wb.openSheet(again, SHEET);
+    assert.deepEqual(heavyRows(again, sheet2, ['A', 'B', 'C', 'D'], 3, 9), [7, 8]);
+    assert.deepEqual(heavyRows(again, sheet2, ['M', 'N', 'O', 'P', 'Q', 'R'], 3, 8), [5, 7]);
+  });
+
+  it('굵은 선이 없는 명부는 학교급 경계에만 굵은 선을 긋고, 부의 끝에 넣으면 끝 선을 새 줄로 옮겨요', async () => {
+    // 기본 가짜 명부는 모든 줄이 가는 선입니다. 왼쪽 부: G1 G1 G3 G5 G6 M2
+    const { book, layout, sheet } = await open();
+    reg.placeStudent(book, layout, '2026-12-14', { id: 82, name: '새봄', leftOn: null }, '초', 'G6');
+    assert.deepEqual([7, 8, 9].map((r) => text(book, sheet, `A${r}`)), ['G6', 'G6', 'M2']);
+    assert.deepEqual(heavyRows(book, sheet, ['A', 'B', 'C', 'D'], 3, 10), [8], 'G6와 M2 사이만 굵은 선');
+    assert.equal(wb.borderEdge(book, wb.readCell(book, sheet, 'B8').style, 'bottom'), '<bottom style="thick"><color indexed="64"/></bottom>');
+    // 굵은 끝 선이 있는 부의 맨 끝에 넣으면 그 선이 새 줄로 내려가요.
+    const right = [['M1', '바다', '새솔중'], ['H1', '아라', '푸른고']];
+    const parts = await open(thickBoundaryParts([['G1', '가온']], right, [3], [3, 4]));
+    reg.placeStudent(parts.book, parts.layout, '2026-12-14', { id: 83, name: '여름', leftOn: null }, '중', 'H2');
+    assert.deepEqual([3, 4, 5].map((r) => text(parts.book, parts.sheet, `M${r}`)), ['M1', 'H1', 'H2']);
+    assert.deepEqual(heavyRows(parts.book, parts.sheet, ['M', 'N', 'O', 'P'], 3, 6), [3, 5]);
+    assert.equal(wb.borderEdge(parts.book, wb.readCell(parts.book, parts.sheet, 'N4').style, 'bottom'), '<bottom style="thin"><color indexed="64"/></bottom>',
+      '모든 줄이 굵은 부는 학교급 안에 가는 선');
+  });
+
+  it('아래 줄의 위 선으로 그은 굵은 선도 학교급 안이면 걷어요', async () => {
+    const left = [['G1', '가온'], ['G3', '다솜'], ['G5', '라온']];
+    const parts = withPart(thickBoundaryParts(left, [['M1', '바다', '새솔중']], [5], [3]), SHEET1,
+      (xml) => xml.replace(/<c r="([A-D])4" s="(4|5)"/g, (_, c, s) => `<c r="${c}4" s="${s === '4' ? 9 : 10}"`));
+    const { book, layout, sheet } = await open(parts);
+    assert.ok(/thick/.test(wb.borderEdge(book, wb.readCell(book, sheet, 'B4').style, 'top')), '다솜 줄 위에 굵은 선');
+    reg.placeStudent(book, layout, '2026-12-14', { id: 84, name: '새봄', leftOn: null }, '초', 'G2');
+    // 왼쪽 부: G1 [G2 새봄] G3 G5. 4번 줄(새봄)의 굵은 위 선은 G1·G2 사이라 걷혀요
+    assert.equal(text(book, sheet, 'B4'), '새봄');
+    for (const col of ['A', 'B', 'C', 'D']) {
+      assert.equal(/thick/.test(wb.borderEdge(book, wb.readCell(book, sheet, `${col}4`).style, 'top')), false, `${col}4`);
+    }
+    assert.deepEqual(heavyRows(book, sheet, ['A', 'B', 'C', 'D'], 3, 7), [6]);
   });
 
   it('현황판에서 고른 학년을 그 부의 표기로 바꿔요', () => {

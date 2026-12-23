@@ -37,6 +37,9 @@ export const REGISTER_GRADE_TITLES = ['학년', '초등부', '중등부', '고�
 export const REGISTER_GRADE_SHARE = 0.8; // 제목 없는 열은 값의 이만큼이 G1·M2 꼴이면 학년 칸으로 봅니다
 export const REGISTER_LABEL_RE = /\/|반$/; // 학년이 빈 줄의 이름 칸이 이 꼴이면(화/목반) 학생이 아니라 분반 표시입니다
 export const REGISTER_SCHOOL_TITLES = ['학교', '학교명'];
+export const REGISTER_HEAVY_BORDERS = ['medium', 'thick']; // 이 굵기의 선을 원장이 그은 굵은 선으로 봅니다(2026-12-23 요청 3)
+export const REGISTER_THICK_BORDER = '<bottom style="thick"><color indexed="64"/></bottom>'; // 그 부에 굵은 선이 하나도 없을 때 학교급 경계에 긋는 선(검정)
+export const REGISTER_THIN_BORDER = '<bottom style="thin"><color indexed="64"/></bottom>'; // 그 부의 줄이 모두 굵은 선일 때 학교급 안에 쓰는 선
 export const REGISTER_TIME_WORD = '시간'; // 제목에 이 말이 들면 시각 칸입니다(등하원 시간, 등원시간, 출결 시간. 2026-12-17 결정 2)
 export const REGISTER_TIME_TITLE = '등하원\n시간'; // 앱이 쓰는 시각 칸 제목(결정 10)
 export const REGISTER_ARRIVAL_TITLES = ['등원시간']; // 새 블록에서 REGISTER_TIME_TITLE로 바꿀 제목(공백을 뺀 글자). 하원 시각도 쓰므로 바꿉니다

@@ -138,6 +138,43 @@ describe('명부 엑셀 엔진', () => {
     assert.match(files.get('xl/worksheets/sheet1.xml'), /<dimension ref="A1:R87"\/>/);
   });
 
+  it('칸 서식의 위나 아래 선만 바꾸고, 글꼴·채우기·다른 선은 그대로 둬요', async () => {
+    const book = await wb.openWorkbook(fakeBytes());
+    const sheet = await wb.openSheet(book, SHEET);
+    const thin = '<bottom style="thin"><color indexed="64"/></bottom>';
+    const thick = '<bottom style="thick"><color indexed="64"/></bottom>';
+    assert.equal(wb.borderEdge(book, 5, 'bottom'), thin);
+    assert.equal(wb.borderEdge(book, 5, 'top'), '<top style="thin"><color indexed="64"/></top>');
+    assert.equal(wb.borderEdge(book, 0, 'bottom'), '<bottom/>');
+    assert.equal(wb.withBorderEdge(book, 5, 'bottom', thin), 5, '이미 그 선이면 서식을 늘리지 않아요');
+    const heavy = wb.withBorderEdge(book, 5, 'bottom', thick);
+    assert.equal(wb.borderEdge(book, heavy, 'bottom'), thick);
+    assert.equal(wb.borderEdge(book, heavy, 'top'), '<top style="thin"><color indexed="64"/></top>');
+    assert.equal(wb.withBorderEdge(book, 5, 'bottom', thick), heavy, '같은 선을 다시 바꾸면 같은 서식');
+    // 위 선 자리에 아래 선 원문을 줘도 태그 이름을 바꿔 넣어요.
+    const top = wb.withBorderEdge(book, heavy, 'top', thick);
+    assert.equal(wb.borderEdge(book, top, 'top'), '<top style="thick"><color indexed="64"/></top>');
+    const none = wb.withBorderEdge(book, 0, 'bottom', thick);
+    wb.setCellStyle(book, sheet, 'B3', heavy);
+    wb.setCellStyle(book, sheet, 'B4', top);
+    assert.throws(() => wb.setCellStyle(book, sheet, 'Z99', heavy), /서식을 바꿀 칸이 없습니다/);
+    const saved = await wb.saveWorkbook(book);
+
+    const styles = readXlsx(saved).get('xl/styles.xml');
+    const borders = [...styles.matchAll(/<border\b[^>]*?(?:\/>|>[\s\S]*?<\/border>)/g)].map((m) => m[0]);
+    assert.match(styles, new RegExp(`<borders count="${borders.length}">`));
+    assert.equal(borders.length, 5, '굵은 아래 선, 굵은 위아래 선, 빈 테두리의 굵은 아래 선');
+    assert.equal(borders[2], '<border><left style="thin"><color indexed="64"/></left><right style="thin"><color indexed="64"/></right>'
+      + '<top style="thin"><color indexed="64"/></top><bottom style="thick"><color indexed="64"/></bottom><diagonal/></border>');
+    assert.match(xfAt(styles, heavy), /^<xf numFmtId="0" fontId="0" fillId="3" borderId="2" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1">/);
+    assert.match(xfAt(styles, none), /borderId="4"[^>]*applyBorder="1"/);
+    const again = await wb.openWorkbook(saved);
+    const sheet2 = await wb.openSheet(again, SHEET);
+    assert.equal(wb.borderEdge(again, wb.readCell(again, sheet2, 'B3').style, 'bottom'), thick);
+    assert.deepEqual(wb.readCell(again, sheet2, 'B3').value, { kind: 'text', text: FAKE_REGISTER.left[0][1] }, '값은 그대로');
+    assert.equal(wb.borderEdge(again, wb.readCell(again, sheet2, 'B4').style, 'top'), '<top style="thick"><color indexed="64"/></top>');
+  });
+
   it('맨 위에 새 블록을 넣으면 아래 줄과 병합이 밀리고, 본뜬 블록은 서식·병합·줄 높이가 같아요', async () => {
     const book = await wb.openWorkbook(fakeBytes());
     const sheet = await wb.openSheet(book, SHEET);

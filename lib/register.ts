@@ -4,15 +4,16 @@
 
 import {
   EXCEL_EPOCH_OFFSET_DAYS, EXCEL_TWO_DIGIT_YEAR_CUTOFF, MAX_VISITS_PER_DAY, REGISTER_AFTERNOON_LAST_HOUR,
-  REGISTER_ARRIVAL_TITLES, REGISTER_GRADE_SHARE, REGISTER_GRADE_TITLES, REGISTER_LABEL_RE, REGISTER_NAME_TITLES,
-  REGISTER_SCHOOL_TITLES, REGISTER_TIME_TITLE, REGISTER_TIME_WORD, REGISTER_YEAR_MAX, REGISTER_YEAR_MIN,
+  REGISTER_ARRIVAL_TITLES, REGISTER_GRADE_SHARE, REGISTER_GRADE_TITLES, REGISTER_HEAVY_BORDERS, REGISTER_LABEL_RE,
+  REGISTER_NAME_TITLES, REGISTER_SCHOOL_TITLES, REGISTER_THICK_BORDER, REGISTER_THIN_BORDER, REGISTER_TIME_TITLE,
+  REGISTER_TIME_WORD, REGISTER_YEAR_MAX, REGISTER_YEAR_MIN,
 } from './config.ts';
 import { invalid } from './errors.ts';
 import { localDate, localTime, minutesOf } from './time.ts';
 import type { Visit } from './types.ts';
 import {
-  cellRef, copyRows, insertRows, listCells, openSheet, readCell, setCell, shiftValuesDown, textStyle, unknownParts,
-  type CellInfo, type CellValue, type Sheet, type Workbook,
+  borderEdge, cellRef, copyRows, insertRows, listCells, openSheet, readCell, setCell, setCellStyle, shiftValuesDown, textStyle,
+  unknownParts, withBorderEdge, type BorderEdge, type CellInfo, type CellValue, type Sheet, type Workbook,
 } from './workbook.ts';
 
 export type SideKind = '초' | '중';
@@ -482,9 +483,74 @@ export function ensureBlock(book: Workbook, layout: RegisterLayout, date: string
   return rescan(book, layout);
 }
 
+// 목적: 학년 순서 번호를 학교급(초 0, 중 1, 고 2)으로 바꿉니다.
+// 이유: 굵은 선은 학년이 아니라 초·중·고가 바뀌는 곳에만 둡니다(2026-12-23 요청 3, 개발자).
+// 방법: gradeRank의 1~6은 초, 7~9는 중, 10~12는 고입니다.
+function schoolLevel(rank: number): number {
+  return rank <= 6 ? 0 : rank <= 9 ? 1 : 2;
+}
+
+// 목적: 선 원문이 원장이 그은 굵은 선인지 봅니다.
+// 이유: 학교급 경계에 쓸 굵은 선과 학교급 안에 쓸 선을 원장 명부의 선에서 가려 가져옵니다.
+// 방법: style 속성이 REGISTER_HEAVY_BORDERS(medium, thick) 중 하나면 굵은 선입니다.
+function isHeavy(edgeXml: string): boolean {
+  const style = /^<[\w:]+\b[^>]*?\bstyle="([^"]*)"/.exec(edgeXml)?.[1];
+  return style !== undefined && REGISTER_HEAVY_BORDERS.includes(style);
+}
+
+// 목적: 학생을 넣은 부에서 학생 줄 사이의 굵은 선을 초·중·고 경계에만 둡니다.
+// 이유: placeStudent는 값만 밀고 서식은 제자리에 두므로, 굵은 선이 학교급 안이나 넣은 줄 옆에 남았습니다(2026-12-23 요청 3, 가짜 명부로 재현). 원장은 넣은 줄 위아래에 굵은 선이 생기지 않고 학교급 경계에만 굵은 선이 있기를 바랐고, 개발자는 앱이 그 부의 선을 다시 맞추는 안을 골랐습니다.
+// 방법: 그 부의 열(firstCol~lastCol)에서 칸이 있는 것만 고칩니다. 쓸 선은 열마다 그 부 학생 줄(넣은 줄 placed 빼고)의 아래 선에서 가져옵니다. 굵은 선(medium, thick)은 처음 본 굵은 선, 학교급 안의 선은 처음 본 굵지 않은 선이고, 그 열에 없으면 다른 열의 것, 그래도 없으면 REGISTER_THICK_BORDER, REGISTER_THIN_BORDER입니다. 순서는 셋입니다. (1) 예전 끝 줄(oldEnd)의 아래 선은 학교급 안의 선으로 두고, (2) 새 끝 줄에는 예전 끝 줄의 아래 선(endBottoms)을 옮깁니다. (3) 바로 붙은 두 학생 줄의 학년을 모두 읽을 수 있으면 위 줄의 아래 선을, 학교급이 다르면 굵은 선, 같으면 학교급 안의 선으로 둡니다. 같을 때 아래 줄의 위 선이 굵으면 그것도 학교급 안의 선으로 바꿉니다. 분반 표시 줄이나 읽을 수 없는 학년이 끼면 그 사이 선은 (1)이 아니면 그대로 둡니다. 칸 제목 줄과 첫 학생 줄 사이, 다른 부의 칸은 건드리지 않습니다.
+function alignLevelLines(book: Workbook, sheet: Sheet, block: Block, side: Side, placed: number, oldEnd: number, endBottoms: Map<number, string>): void {
+  const newEnd = lastNameRow(book, sheet, block, side);
+  const byRow = new Map<number, CellInfo[]>();
+  for (const cell of listCells(book, sheet)) {
+    if (cell.row <= block.headerRow || cell.row > newEnd || cell.col < side.firstCol || cell.col > side.lastCol) continue;
+    byRow.set(cell.row, [...(byRow.get(cell.row) ?? []), cell]);
+  }
+  const rows = sideRows(book, sheet, block, side);
+  const thick = new Map<number, string>();
+  const inner = new Map<number, string>();
+  for (const row of rows) {
+    if (row.row === placed) continue; // 부 끝에 넣은 줄은 서식 없는 칸이라 견본이 되지 못합니다
+    for (const cell of byRow.get(row.row) ?? []) {
+      const bottom = borderEdge(book, cell.style, 'bottom');
+      const into = isHeavy(bottom) ? thick : inner;
+      if (!into.has(cell.col)) into.set(cell.col, bottom);
+    }
+  }
+  const pick = (found: Map<number, string>, col: number, fallback: string) => found.get(col) ?? found.values().next().value ?? fallback;
+  const styleOf = new Map<string, number>(); // 칸마다 고친 서식 번호. 같은 칸을 두 번 고칠 수 있습니다
+  const setEdge = (cell: CellInfo, edge: BorderEdge, edgeXml: string) => {
+    const style = withBorderEdge(book, styleOf.get(cell.ref) ?? cell.style, edge, edgeXml);
+    styleOf.set(cell.ref, style);
+  };
+  if (oldEnd !== newEnd) {
+    for (const cell of byRow.get(oldEnd) ?? []) setEdge(cell, 'bottom', pick(inner, cell.col, REGISTER_THIN_BORDER));
+  }
+  for (const cell of byRow.get(newEnd) ?? []) {
+    const bottom = endBottoms.get(cell.col);
+    if (bottom !== undefined) setEdge(cell, 'bottom', bottom);
+  }
+  for (let i = 0; i + 1 < rows.length; i++) {
+    const [upper, lower] = [rows[i], rows[i + 1]];
+    const [a, b] = [gradeRank(upper.grade), gradeRank(lower.grade)];
+    if (lower.row !== upper.row + 1 || a === null || b === null) continue;
+    const boundary = schoolLevel(a) !== schoolLevel(b);
+    for (const cell of byRow.get(upper.row) ?? []) {
+      setEdge(cell, 'bottom', boundary ? pick(thick, cell.col, REGISTER_THICK_BORDER) : pick(inner, cell.col, REGISTER_THIN_BORDER));
+    }
+    if (boundary) continue;
+    for (const cell of byRow.get(lower.row) ?? []) {
+      if (isHeavy(borderEdge(book, styleOf.get(cell.ref) ?? cell.style, 'top'))) setEdge(cell, 'top', pick(inner, cell.col, REGISTER_THIN_BORDER));
+    }
+  }
+  for (const [ref, style] of styleOf) setCellStyle(book, sheet, ref, style);
+}
+
 // 목적: 앱 학생을 명부 블록 한 부의 학년 순서 자리에 적습니다.
-// 이유: 현황판에서 추가한 학생과 명부에 줄이 없는 재원생은 고른 부와 학년으로 명부에 들어가야 합니다(결정 8, 설계 라). 학생이 블록 줄보다 많아지면 블록을 길게 만듭니다(결정 12).
-// 방법: 그 부에서 학년이 같거나 낮은 마지막 학생 바로 아래에(그런 학생이 없으면 첫 학생 자리에) 넣으므로, 분반 표시 줄(화/목반)이 있으면 그 앞에 들어갑니다. 그 부의 칸 값만(제목 없는 열 포함) 한 줄씩 밀어 같은 줄의 다른 부는 그대로 둡니다. 이름 칸이 찬 마지막 줄(분반 표시 포함) 아래에 빈 줄이 없으면 블록 끝에 줄을 하나 넣고 그 줄을 본떠 값을 비웁니다. 이름은 부 표시((초)/(중))를 떼고 쓰고, 학교 칸은 비우고, 시각 칸은 텍스트 서식입니다. 이미 짝이 있으면 아무것도 하지 않습니다. 바뀐 양식을 돌려줍니다.
+// 이유: 현황판에서 추가한 학생과 명부에 줄이 없는 재원생은 고른 부와 학년으로 명부에 들어가야 합니다(결정 8, 설계 라). 학생이 블록 줄보다 많아지면 블록을 길게 만듭니다(결정 12). 값만 밀면 굵은 선이 학교급 안에 남아, 넣은 뒤 그 부의 선을 초·중·고 경계에 다시 맞춥니다(2026-12-23 요청 3).
+// 방법: 그 부에서 학년이 같거나 낮은 마지막 학생 바로 아래에(그런 학생이 없으면 첫 학생 자리에) 넣으므로, 분반 표시 줄(화/목반)이 있으면 그 앞에 들어갑니다. 그 부의 칸 값만(제목 없는 열 포함) 한 줄씩 밀어 같은 줄의 다른 부는 그대로 둡니다. 이름 칸이 찬 마지막 줄(분반 표시 포함) 아래에 빈 줄이 없으면 블록 끝에 줄을 하나 넣고 그 줄을 본떠 값을 비웁니다. 이름은 부 표시((초)/(중))를 떼고 쓰고, 학교 칸은 비우고, 시각 칸은 텍스트 서식입니다. 밀기 전에 끝 줄의 아래 선을 읽어 두고, 다 넣은 뒤 alignLevelLines로 선을 맞춥니다. 이미 짝이 있으면 아무것도 하지 않습니다. 바뀐 양식을 돌려줍니다.
 export function placeStudent(book: Workbook, layout: RegisterLayout, date: string, student: StudentLike, kind: SideKind, grade: string): RegisterLayout {
   const rank = gradeRank(grade);
   if (rank === null) throw invalid('학년을 G1~G6, M1~M3, H1~H3처럼 골라 주세요.');
@@ -495,6 +561,10 @@ export function placeStudent(book: Workbook, layout: RegisterLayout, date: strin
   let side = block.sides.find((s) => s.kind === kind);
   if (!side) throw invalid(`명부의 ${date} 블록에 ${kind === '초' ? '초등부' : '중고등부'} 칸이 없습니다.`);
   const lastFilled = lastNameRow(book, sheet, block, side);
+  const endBottoms = new Map<number, string>(); // 끝 줄의 아래 선. 학생을 넣으면 새 끝 줄로 옮깁니다
+  for (const cell of listCells(book, sheet)) {
+    if (cell.row === lastFilled && cell.col >= side.firstCol && cell.col <= side.lastCol) endBottoms.set(cell.col, borderEdge(book, cell.style, 'bottom'));
+  }
   if (lastFilled >= block.lastRow) {
     if (lastFilled === block.headerRow) throw invalid(`명부의 ${date} 블록에 학생 줄이 없어 본뜰 줄이 없습니다.`);
     const added = block.lastRow + 1;
@@ -521,6 +591,7 @@ export function placeStudent(book: Workbook, layout: RegisterLayout, date: strin
   setCell(book, sheet, ref(side.nameCol), nameKey(student.name).key);
   if (side.schoolCol !== null) setCell(book, sheet, ref(side.schoolCol), null);
   setCell(book, sheet, ref(side.timeCol), null, textStyle(book, readCell(book, sheet, ref(side.timeCol)).style));
+  if (lastFilled > block.headerRow) alignLevelLines(book, sheet, block, side, target, lastFilled, endBottoms);
   return rescan(book, layout);
 }
 
