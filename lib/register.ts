@@ -500,8 +500,8 @@ function isHeavy(edgeXml: string): boolean {
 
 // 목적: 학생을 넣은 부에서 학생 줄 사이의 굵은 선을 초·중·고 경계에만 둡니다.
 // 이유: placeStudent는 값만 밀고 서식은 제자리에 두므로, 굵은 선이 학교급 안이나 넣은 줄 옆에 남았습니다(2026-12-23 요청 3, 가짜 명부로 재현). 원장은 넣은 줄 위아래에 굵은 선이 생기지 않고 학교급 경계에만 굵은 선이 있기를 바랐고, 개발자는 앱이 그 부의 선을 다시 맞추는 안을 골랐습니다.
-// 방법: 그 부의 열(firstCol~lastCol)에서 칸이 있는 것만 고칩니다. 쓸 선은 열마다 그 부 학생 줄(넣은 줄 placed 빼고)의 아래 선에서 가져옵니다. 굵은 선(medium, thick)은 처음 본 굵은 선, 학교급 안의 선은 처음 본 굵지 않은 선이고, 그 열에 없으면 다른 열의 것, 그래도 없으면 REGISTER_THICK_BORDER, REGISTER_THIN_BORDER입니다. 순서는 셋입니다. (1) 예전 끝 줄(oldEnd)의 아래 선은 학교급 안의 선으로 두고, (2) 새 끝 줄에는 예전 끝 줄의 아래 선(endBottoms)을 옮깁니다. (3) 바로 붙은 두 학생 줄의 학년을 모두 읽을 수 있으면 위 줄의 아래 선을, 학교급이 다르면 굵은 선, 같으면 학교급 안의 선으로 둡니다. 같을 때 아래 줄의 위 선이 굵으면 그것도 학교급 안의 선으로 바꿉니다. 분반 표시 줄이나 읽을 수 없는 학년이 끼면 그 사이 선은 (1)이 아니면 그대로 둡니다. 칸 제목 줄과 첫 학생 줄 사이, 다른 부의 칸은 건드리지 않습니다.
-function alignLevelLines(book: Workbook, sheet: Sheet, block: Block, side: Side, placed: number, oldEnd: number, endBottoms: Map<number, string>): void {
+// 방법: 그 부의 열(firstCol~lastCol)에서 칸이 있는 것만 고칩니다. 쓸 선은 열마다 그 부 학생 줄(넣은 줄 placed 빼고)의 아래 선에서 가져옵니다. 굵은 선(medium, thick)은 처음 본 굵은 선, 학교급 안의 선은 처음 본 굵지 않은 선이고, 그 열에 없으면 다른 열의 것, 그래도 없으면 REGISTER_THICK_BORDER, REGISTER_THIN_BORDER입니다. 순서는 넷입니다. (1) 예전 끝 줄(oldEnd)의 아래 선은 학교급 안의 선으로 두고, (2) 새 끝 줄에는 예전 끝 줄의 아래 선(endBottoms)을 옮깁니다. (3) 바로 붙은 두 학생 줄의 학년을 모두 읽을 수 있으면 위 줄의 아래 선을, 학교급이 다르면 굵은 선, 같으면 학교급 안의 선으로 둡니다. 같을 때 아래 줄의 위 선이 굵으면 그것도 학교급 안의 선으로 바꿉니다. (4) 분반 표시 줄이나 읽을 수 없는 학년의 줄이 내려갔으면 그 줄 위아래의 선을 carried대로 그 줄과 함께 옮깁니다(2026-12-23 검토 결함 1). 내려가지 않은 그런 줄 옆의 선은 (1)이 아니면 그대로입니다. 칸 제목 줄과 첫 학생 줄 사이, 다른 부의 칸은 건드리지 않습니다.
+function alignLevelLines(book: Workbook, sheet: Sheet, block: Block, side: Side, placed: number, oldEnd: number, endBottoms: Map<number, string>, carried: { row: number; col: number; edge: BorderEdge; xml: string }[]): void {
   const newEnd = lastNameRow(book, sheet, block, side);
   const byRow = new Map<number, CellInfo[]>();
   for (const cell of listCells(book, sheet)) {
@@ -545,12 +545,16 @@ function alignLevelLines(book: Workbook, sheet: Sheet, block: Block, side: Side,
       if (isHeavy(borderEdge(book, styleOf.get(cell.ref) ?? cell.style, 'top'))) setEdge(cell, 'top', pick(inner, cell.col, REGISTER_THIN_BORDER));
     }
   }
+  for (const { row, col, edge, xml } of carried) {
+    const cell = byRow.get(row)?.find((c) => c.col === col);
+    if (cell) setEdge(cell, edge, xml);
+  }
   for (const [ref, style] of styleOf) setCellStyle(book, sheet, ref, style);
 }
 
 // 목적: 앱 학생을 명부 블록 한 부의 학년 순서 자리에 적습니다.
 // 이유: 현황판에서 추가한 학생과 명부에 줄이 없는 재원생은 고른 부와 학년으로 명부에 들어가야 합니다(결정 8, 설계 라). 학생이 블록 줄보다 많아지면 블록을 길게 만듭니다(결정 12). 값만 밀면 굵은 선이 학교급 안에 남아, 넣은 뒤 그 부의 선을 초·중·고 경계에 다시 맞춥니다(2026-12-23 요청 3).
-// 방법: 그 부에서 학년이 같거나 낮은 마지막 학생 바로 아래에(그런 학생이 없으면 첫 학생 자리에) 넣으므로, 분반 표시 줄(화/목반)이 있으면 그 앞에 들어갑니다. 그 부의 칸 값만(제목 없는 열 포함) 한 줄씩 밀어 같은 줄의 다른 부는 그대로 둡니다. 이름 칸이 찬 마지막 줄(분반 표시 포함) 아래에 빈 줄이 없으면 블록 끝에 줄을 하나 넣고 그 줄을 본떠 값을 비웁니다. 이름은 부 표시((초)/(중))를 떼고 쓰고, 학교 칸은 비우고, 시각 칸은 텍스트 서식입니다. 밀기 전에 끝 줄의 아래 선을 읽어 두고, 다 넣은 뒤 alignLevelLines로 선을 맞춥니다. 이미 짝이 있으면 아무것도 하지 않습니다. 바뀐 양식을 돌려줍니다.
+// 방법: 그 부에서 학년이 같거나 낮은 마지막 학생 바로 아래에(그런 학생이 없으면 첫 학생 자리에) 넣으므로, 분반 표시 줄(화/목반)이 있으면 그 앞에 들어갑니다. 그 부의 칸 값만(제목 없는 열 포함) 한 줄씩 밀어 같은 줄의 다른 부는 그대로 둡니다. 이름 칸이 찬 마지막 줄(분반 표시 포함) 아래에 빈 줄이 없으면 블록 끝에 줄을 하나 넣고 그 줄을 본떠 값을 비웁니다. 이름은 부 표시((초)/(중))를 떼고 쓰고, 학교 칸은 비우고, 시각 칸은 텍스트 서식입니다. 밀기 전에 끝 줄의 아래 선과, 내려갈 분반 표시 줄 같은 학년 순서 없는 줄의 위아래 선(edgesAroundUnranked)을 읽어 두고, 다 넣은 뒤 alignLevelLines로 선을 맞춥니다. 이미 짝이 있으면 아무것도 하지 않습니다. 바뀐 양식을 돌려줍니다.
 export function placeStudent(book: Workbook, layout: RegisterLayout, date: string, student: StudentLike, kind: SideKind, grade: string): RegisterLayout {
   const rank = gradeRank(grade);
   if (rank === null) throw invalid('학년을 G1~G6, M1~M3, H1~H3처럼 골라 주세요.');
@@ -585,14 +589,38 @@ export function placeStudent(book: Workbook, layout: RegisterLayout, date: strin
   const rows = sideRows(book, sheet, block, side);
   const below = rows.filter((r) => (gradeRank(r.grade) ?? Infinity) <= rank).at(-1);
   const target = below ? below.row + 1 : rows[0]?.row ?? lastFilled + 1;
+  const ranked = new Set(rows.filter((r) => gradeRank(r.grade) !== null).map((r) => r.row));
+  const carried = edgesAroundUnranked(book, sheet, side, ranked, target, lastFilled);
   if (target <= lastFilled) shiftValuesDown(sheet, side.firstCol, side.lastCol, target, lastFilled);
   const ref = (col: number) => cellRef(col, target);
   setCell(book, sheet, ref(side.gradeCol), grade.trim());
   setCell(book, sheet, ref(side.nameCol), nameKey(student.name).key);
   if (side.schoolCol !== null) setCell(book, sheet, ref(side.schoolCol), null);
   setCell(book, sheet, ref(side.timeCol), null, textStyle(book, readCell(book, sheet, ref(side.timeCol)).style));
-  if (lastFilled > block.headerRow) alignLevelLines(book, sheet, block, side, target, lastFilled, endBottoms);
+  if (lastFilled > block.headerRow) alignLevelLines(book, sheet, block, side, target, lastFilled, endBottoms, carried);
   return rescan(book, layout);
+}
+
+// 목적: 학생을 넣어 한 줄 내려갈 줄 중 학년 순서가 없는 줄(분반 표시 줄, 학년을 읽을 수 없는 줄)의 위아래 선을, 내려간 자리의 선으로 돌려줍니다.
+// 이유: 값만 내려가고 서식은 제자리라, 분반 표시 줄 위에 그은 초·중 경계의 굵은 선이 학생 줄 사이에 남아 가는 선으로 바뀌었습니다(2026-12-23 검토 결함 1). 이런 줄의 위아래 선은 앱이 학년으로 정할 수 없으므로 그 줄과 함께 옮깁니다.
+// 방법: target~lastFilled에서 이름 칸에 글자가 있고 ranked(학년 순서를 읽은 학생 줄)에 없는 줄 m마다, 그 부 열에서 칸이 있는 것만 m-1의 아래 선, m의 위 선, m의 아래 선, m+1의 위 선을 읽어 한 줄 아래(m, m+1, m+1, m+2)에 둘 선으로 돌려줍니다. 밀기 전에 불러야 합니다.
+function edgesAroundUnranked(book: Workbook, sheet: Sheet, side: Side, ranked: Set<number>, target: number, lastFilled: number): { row: number; col: number; edge: BorderEdge; xml: string }[] {
+  const cells = new Map<string, CellInfo>();
+  for (const cell of listCells(book, sheet)) {
+    if (cell.col >= side.firstCol && cell.col <= side.lastCol && cell.row >= target - 1 && cell.row <= lastFilled + 1) cells.set(cell.ref, cell);
+  }
+  const edges: { row: number; col: number; edge: BorderEdge; xml: string }[] = [];
+  for (let row = target; row <= lastFilled; row++) {
+    const name = readCell(book, sheet, cellRef(side.nameCol, row)).value;
+    if (name.kind !== 'text' || !name.text.trim() || ranked.has(row)) continue;
+    for (let col = side.firstCol; col <= side.lastCol; col++) {
+      for (const [from, edge] of [[row - 1, 'bottom'], [row, 'top'], [row, 'bottom'], [row + 1, 'top']] as const) {
+        const cell = cells.get(cellRef(col, from));
+        if (cell) edges.push({ row: from + 1, col, edge, xml: borderEdge(book, cell.style, edge) });
+      }
+    }
+  }
+  return edges;
 }
 
 // 목적: 원장이 친 시와 분을 24시간 시각(HH:MM)으로 바꿉니다.

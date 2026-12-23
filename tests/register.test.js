@@ -365,6 +365,25 @@ describe('학년 순서 자리', () => {
     assert.deepEqual(heavyRows(book, sheet, ['A', 'B', 'C', 'D'], 3, 7), [6]);
   });
 
+  it('분반 표시 줄(화/목반) 위아래의 선은 그 줄과 함께 내려가요(2026-12-23 검토 결함 1)', async () => {
+    // 왼쪽 부: G1 G3 G6 | 화/목반 M2. 초·중 경계의 굵은 선을 표시 줄 위(G6 아래)나 아래에 그은 두 명부입니다.
+    const left = [['G1', '가온'], ['G3', '나래'], ['G6', '다솜'], ['', '화/목반'], ['M2', '마루']];
+    const cases = [
+      { ends: [5, 7], grade: 'G2', names: ['가온', '새봄', '나래', '다솜', '화/목반', '마루'], heavy: [6, 8], why: '표시 줄 위의 굵은 선이 남아요' },
+      { ends: [6, 7], grade: 'G2', names: ['가온', '새봄', '나래', '다솜', '화/목반', '마루'], heavy: [7, 8], why: '표시 줄 아래의 굵은 선은 아래에 남아요' },
+      { ends: [5, 7], grade: 'G6', names: ['가온', '나래', '다솜', '새봄', '화/목반', '마루'], heavy: [6, 8], why: '표시 줄 자리에 넣어도 굵은 선이 표시 줄 위에 남아요' },
+    ];
+    for (const { ends, grade, names, heavy, why } of cases) {
+      const { book, layout, sheet } = await open(thickBoundaryParts(left, [['M1', '바다', '새솔중']], ends, [3]));
+      reg.placeStudent(book, layout, '2026-12-14', { id: 85, name: '새봄', leftOn: null }, '초', grade);
+      assert.deepEqual([3, 4, 5, 6, 7, 8].map((r) => text(book, sheet, `B${r}`)), names);
+      assert.deepEqual(heavyRows(book, sheet, ['A', 'B', 'C', 'D'], 3, 9), heavy, why);
+      for (let r = 3; r <= 8; r++) {
+        assert.equal(/thick/.test(wb.borderEdge(book, wb.readCell(book, sheet, `B${r}`).style, 'top')), false, `B${r}의 위 선`);
+      }
+    }
+  });
+
   it('현황판에서 고른 학년을 그 부의 표기로 바꿔요', () => {
     assert.equal(reg.gradeInStyle('초3', ['G1', 'G3', '']), 'G3');
     assert.equal(reg.gradeInStyle('중1', ['M1', 'H2']), 'M1');
