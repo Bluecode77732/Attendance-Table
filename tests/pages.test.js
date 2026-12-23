@@ -399,6 +399,11 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
   it('명단 파일 자리에 놓은 파일은 브라우저가 열지 않고, 엑셀·텍스트가 아니거나 읽을 수 없는 파일은 안내만 해요', async () => {
     assert.deepEqual(await board.evaluate(`[document.getElementById('open-paste').textContent, document.getElementById('paste-title').textContent]`), ['명단 넣기', '명단 넣기'], '붙여넣을 칸이 없어 이름도 "명단 넣기"예요(2026-12-23)');
     await board.evaluate(`document.getElementById('open-paste').click()`);
+    assert.deepEqual(
+      await board.evaluate(`[...document.querySelectorAll('#paste-dialog .section-title')].map((el) => el.textContent)`),
+      ['학원 명부', '전화번호, 반 명부 추가'],
+      '명단 파일 칸의 제목은 "전화번호, 반 명부 추가"예요(2026-12-24)',
+    );
     const prevented = await board.evaluate(`{
       const dt = new DataTransfer();
       dt.items.add(new File(['x'], '명단.xls'));
