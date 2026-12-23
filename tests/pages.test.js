@@ -295,7 +295,7 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     const text = await paste('이름\t휴대폰\n');
     assert.match(text, /읽은 파일: 명단\.txt/);
     assert.match(text, /명단 파일에서 학생 이름을 찾지 못했습니다/);
-    assert.match(text, /첫 줄에 '이름' 칸 제목이 있고, 그 아래 줄에 학생 이름이 있는지 확인해 주세요/);
+    assert.match(text, /맨 위 5줄 안에 '이름' 칸 제목이 있고, 그 아래 줄에 학생 이름이 있는지 확인해 주세요/);
     await board.evaluate(`document.getElementById('paste-dialog').close()`);
   });
 
@@ -1563,6 +1563,186 @@ describe('화면 — 다시 켠 뒤 학원 명부 안내', { skip: BROWSER ? fal
     await board.go(url);
     assert.deepEqual(await openIds(), ['carried-dialog'], '화면을 새로 열면 다시 떠요');
     await clickIn('#carried-dialog button', '확인');
+  });
+
+  it('화면에 스크립트 오류가 없어요', () => {
+    assert.deepEqual(errors, []);
+  });
+});
+
+describe('화면 — 명단 제목 줄', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
+  const NO_TITLE = "제목 줄을 찾지 못했어요. 엑셀 파일 맨 위 줄에 '이름', '휴대폰', '반'처럼 칸 제목을 적어 저장한 뒤 다시 첨부해 주세요. 지금은 칸 제목 없이 읽어서 반은 넣지 못해요.";
+  const NO_PHONE = "번호 칸을 찾지 못했어요. 번호가 든 칸의 제목을 '휴대폰'으로 고쳐 저장한 뒤 다시 첨부해 주세요. 지금 적용하면 번호 없이 이름만 들어가요.";
+  let server;
+  let api;
+  let browser;
+  let profileDir;
+  let board;
+  const errors = [];
+
+  before(async () => {
+    server = await startServer();
+    api = clients(server.port);
+    profileDir = makeTempDir();
+    browser = await startBrowser(profileDir);
+    board = await openTab(browser.port, `http://localhost:${server.port}/`, { width: 1920, height: 1080, mobile: false }, errors);
+  });
+
+  after(async () => {
+    board?.close();
+    if (browser) {
+      browser.child.kill();
+      await wait(500);
+    }
+    await server.stop();
+    removeDir(server.dir);
+    try {
+      removeDir(profileDir);
+    } catch {
+      // 브라우저가 프로필 파일을 늦게 놓을 때가 있습니다. 임시 폴더라 남아도 해가 없습니다.
+    }
+  });
+
+  // 목적: 표 글자를 텍스트 파일로 첨부하고 미리보기 글과 서버로 보낼 행을 함께 돌려줍니다. 끝나면 창을 닫습니다.
+  // 이유: 제목 줄 시험마다 같은 순서를 씁니다.
+  // 방법: attachRoster로 첨부한 뒤 pastedRows를 읽고 창을 닫습니다.
+  const attach = async (text) => {
+    const preview = await attachRoster(board, '명단.txt', text);
+    const rows = await board.evaluate('pastedRows');
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+    return { preview, rows };
+  };
+
+  it('위쪽 5줄 안에 있는 제목 줄을 찾고, 그 위의 표 제목은 학생으로 넣지 않으며 건너뛴 줄을 알려요', async () => {
+    const { preview, rows } = await attach('2026 원생 명단\n\n이름\t휴대폰\t반\n가나\t010-1111-2222\t3시 타임\n');
+    assert.deepEqual(rows, [['가나', '010-1111-2222', '3시 타임']]);
+    assert.match(preview, /가져올 칸: 이름, 번호, 반/);
+    assert.match(preview, /제목 줄: 3번째 줄\(위쪽 1줄은 건너뛰었어요\)/);
+    assert.doesNotMatch(preview, /제목 줄을 찾지 못했어요/);
+  });
+
+  it('제목 줄이 6번째 줄 아래에 있으면 찾지 않고 경고해요', async () => {
+    const { preview, rows } = await attach('가\n나\n다\n라\n마\n이름\t휴대폰\n바사\t010-1111-2222\n');
+    assert.equal(rows.some((r) => r[0] === '이름'), true, '제목 글자가 학생으로 들어가요');
+    assert.ok(preview.includes(NO_TITLE), preview);
+  });
+
+  it('첫 줄이 아닌 줄은 칸 글자가 제목 낱말과 똑같을 때만 제목 줄로 봐서, 이름에 "이름"이 든 학생 줄을 제목으로 오인하지 않아요', async () => {
+    const { preview, rows } = await attach('가나\t010-1111-2222\n김이름\t010-3333-4444\n다라\t010-5555-6666\n');
+    assert.deepEqual(rows.map((r) => r[0]), ['가나', '김이름', '다라']);
+    assert.ok(preview.includes(NO_TITLE), preview);
+    assert.doesNotMatch(preview, /제목 줄: /);
+  });
+
+  for (const [nameTitle, phoneTitle] of [['학생명', '연락처'], ['원생명', 'HP'], ['성함', 'H.P'], ['학생', '폰'], ['이름', '휴대전화'], ['이름', '핸드폰 번호'], ['이름', 'Mobile']]) {
+    it(`제목 '${nameTitle}'와 '${phoneTitle}'를 이름과 번호 칸으로 읽어요`, async () => {
+      const { preview, rows } = await attach(`${nameTitle}\t${phoneTitle}\n가나\t010-1111-2222\n다라\t01033334444\n`);
+      assert.deepEqual(rows, [['가나', '010-1111-2222', ''], ['다라', '01033334444', '']]);
+      assert.match(preview, /가져올 칸: 이름, 번호/);
+      assert.doesNotMatch(preview, /제목 줄을 찾지 못했어요|번호 칸을 찾지 못했어요|짐작/);
+    });
+  }
+
+  it('제목 줄이 없으면 경고하고 엑셀 제목을 고치라고 알리며, 값이 휴대폰번호인 칸을 번호로 짐작해 알려요(반은 짐작하지 않아요)', async () => {
+    const { preview, rows } = await attach('가나\t010-1111-2222\t3시 타임\n다라\t01033334444\t4시 타임\n');
+    assert.deepEqual(rows, [['가나', '010-1111-2222', ''], ['다라', '01033334444', '']]);
+    assert.ok(preview.includes(NO_TITLE), preview);
+    assert.match(preview, /번호 칸: 2번째 칸\(제목을 알아보지 못해 값을 보고 짐작했어요\)/);
+  });
+
+  it('경고는 눈에 띄는 상자에 담기고, 경고가 있어도 "적용하기"를 누를 수 있어요', async () => {
+    await attachRoster(board, '명단.txt', '가나\t010-1111-2222\n');
+    const warn = await board.evaluate(`(() => { const w = document.querySelector('#paste-preview .warn'); return w ? { text: w.textContent, weight: getComputedStyle(w).fontWeight, border: getComputedStyle(w).borderLeftWidth } : null; })()`);
+    assert.ok(warn && warn.text.includes('제목 줄을 찾지 못했어요'));
+    assert.ok(Number(warn.weight) >= 700 && parseFloat(warn.border) > 2, '굵은 글씨와 왼쪽 띠로 눈에 띄어요');
+    assert.equal(await board.evaluate(`document.getElementById('paste-apply').disabled`), false);
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+  });
+
+  it('줄 번호 칸이 맨 앞에 있는 제목 없는 파일은 줄 번호를 이름으로 넣지 않아요', async () => {
+    const { preview, rows } = await attach('1\t가나\t010-1111-2222\n2\t다라\t01033334444\n');
+    assert.deepEqual(rows, [['가나', '010-1111-2222', ''], ['다라', '01033334444', '']]);
+    assert.match(preview, /이름 칸: 2번째 칸\(제목이 없어 짐작했어요\)/);
+    assert.match(preview, /번호 칸: 3번째 칸/);
+  });
+
+  it('제목으로 번호 칸을 못 찾아도 값이 휴대폰번호인 칸을 찾아 짐작했다고 알려요', async () => {
+    const { preview, rows } = await attach('이름\t엄마\t반\n가나\t010-1111-2222\t3시 타임\n다라\t1033334444\t4시 타임\n');
+    assert.deepEqual(rows, [['가나', '010-1111-2222', '3시 타임'], ['다라', '01033334444', '4시 타임']]);
+    assert.match(preview, /번호 칸: 2번째 칸\(제목을 알아보지 못해 값을 보고 짐작했어요\)/);
+    assert.doesNotMatch(preview, /제목 줄을 찾지 못했어요/);
+  });
+
+  it('번호 칸이 어디에도 없으면 번호 없이 이름만 들어간다고 경고해요', async () => {
+    const { preview, rows } = await attach('이름\t학교\n가나\t가학교\n다라\t나학교\n');
+    assert.deepEqual(rows, [['가나', '', ''], ['다라', '', '']]);
+    assert.ok(preview.includes(NO_PHONE), preview);
+    assert.doesNotMatch(preview, /제목 줄을 찾지 못했어요/);
+  });
+
+  it('학생 줄이 하나도 없을 때의 안내는 위쪽 5줄 안의 제목 줄을 말해요', async () => {
+    const { preview } = await attach('이름\t휴대폰\n');
+    assert.match(preview, /맨 위 5줄 안에 '이름' 칸 제목이 있고, 그 아래 줄에 학생 이름이 있는지 확인해 주세요/);
+  });
+
+  it('한 칸에 번호가 둘이면 번호 칸을 버리지 않고, 그 줄은 읽지 못한 줄로 두며 번호를 고르는 창을 보여요', async () => {
+    const text = await attachRoster(board, '명단.txt', '이름\t휴대폰\n가나\t010-1111-2222 / 010-3333-4444\n다라\t010-5555-6666\n');
+    assert.match(text, /가져올 칸: 이름, 번호/);
+    assert.match(text, /추가할 학생 1명/);
+    assert.match(text, /읽지 못한 줄 1개/);
+    assert.match(text, /2번째 줄: 한 칸에 번호가 둘이에요\. 위에서 번호를 골라 주세요\./);
+    assert.ok(text.indexOf('번호를 고를 줄') < text.indexOf('추가할 학생'), '선택창은 추가할 학생보다 위에 있어 스크롤 없이 보여요');
+    assert.match(text, /번호를 고를 줄 1개/);
+    const choice = await board.evaluate(`(() => { const f = document.querySelector('#paste-preview fieldset'); return f ? { legend: f.querySelector('legend').textContent, labels: [...f.querySelectorAll('label')].map((l) => l.textContent), checked: [...f.querySelectorAll('input')].filter((i) => i.checked).length } : null; })()`);
+    assert.deepEqual(choice, { legend: '2번째 줄 가나', labels: ['010-1111-2222', '010-3333-4444', '번호 넣지 않기'], checked: 0 });
+  });
+
+  it('번호를 고르면 그 줄이 읽을 수 있는 줄이 되어 미리보기가 다시 그려지고, 다른 번호나 "번호 넣지 않기"로 다시 고를 수 있어요', async () => {
+    const pick = async (n) => {
+      await board.evaluate(`document.querySelectorAll('#paste-preview fieldset input')[${n}].click()`);
+      await wait(700);
+    };
+    await pick(1);
+    let text = await board.evaluate(`document.getElementById('paste-preview').textContent`);
+    assert.match(text, /추가할 학생 2명/);
+    assert.doesNotMatch(text, /읽지 못한/);
+    assert.deepEqual(await board.evaluate('pastedRows'), [['가나', '010-3333-4444', ''], ['다라', '010-5555-6666', '']]);
+    assert.equal(await board.evaluate(`document.querySelectorAll('#paste-preview fieldset input')[1].checked`), true, '고른 것이 표시돼요');
+    await pick(2);
+    assert.deepEqual(await board.evaluate('pastedRows'), [['가나', '', ''], ['다라', '010-5555-6666', '']]);
+    await pick(0);
+    assert.deepEqual(await board.evaluate('pastedRows'), [['가나', '010-1111-2222', ''], ['다라', '010-5555-6666', '']]);
+    text = await board.evaluate(`document.getElementById('paste-preview').textContent`);
+    assert.match(text, /추가할 학생 2명/);
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+  });
+
+  it('번호를 고르지 않고 적용하면 그 줄만 빼고 넣고, 다시 고를 수 있다고 오른쪽 아래에 알리며, 같은 파일을 다시 첨부하면 선택창이 다시 떠요', async () => {
+    const file = '이름\t휴대폰\n가나\t010-1111-2222, 010-3333-4444\n다라\t010-5555-6666\n';
+    await attachRoster(board, '명단.txt', file);
+    await board.evaluate(`document.getElementById('paste-apply').click()`);
+    await wait(800);
+    const students = (await api.teacher('/api/state')).json.students;
+    assert.deepEqual(students.map((s) => s.name), ['다라'], '번호를 고르지 않은 줄은 들어가지 않아요');
+    const notices = await board.evaluate(`[...document.querySelectorAll('#notices .notice p')].map((p) => p.textContent)`);
+    assert.ok(notices.includes('번호를 고르지 않은 줄이 1개 있어요. 파일을 다시 첨부하면 다시 고를 수 있어요.'), notices.join('|'));
+    await attachRoster(board, '명단.txt', file);
+    assert.equal(await board.evaluate(`document.querySelectorAll('#paste-preview fieldset').length`), 1, '선택창이 다시 떠요');
+    await board.evaluate(`document.querySelectorAll('#paste-preview fieldset input')[0].click()`);
+    await wait(700);
+    await board.evaluate(`document.getElementById('paste-apply').click()`);
+    await wait(800);
+    const after = (await api.teacher('/api/state')).json.students;
+    assert.equal(after.find((s) => s.name === '가나')?.phone, '01011112222');
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+  });
+
+  it('번호 칸의 모든 칸에 번호가 둘이어도 번호 칸을 버리지 않아요', async () => {
+    const text = await attachRoster(board, '명단.txt', '이름\t휴대폰\n하나\t010-1111-0001 010-3333-0001\n두리\t010-1111-0002/010-3333-0002\n');
+    assert.match(text, /가져올 칸: 이름, 번호/);
+    assert.match(text, /번호를 고를 줄 2개/);
+    assert.equal(await board.evaluate(`document.querySelectorAll('#paste-preview fieldset').length`), 2);
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
   });
 
   it('화면에 스크립트 오류가 없어요', () => {

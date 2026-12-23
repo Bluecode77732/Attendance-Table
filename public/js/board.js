@@ -8,6 +8,9 @@ const ACADEMY_NAME_MAX = 15;
 const POLL_MS = 2000;
 const PASTE_BYTES_MAX = 63_000; // 서버의 요청 크기 한도(64KB) 안에 들어가게 미리 막습니다
 const ROSTER_FILE_MAX = 5_000_000; // 명단 파일 크기 한도. 500명 명단 파일은 이보다 훨씬 작습니다
+const HEADER_SCAN_LINES = 5; // 명단 파일에서 제목 줄을 찾아볼 위쪽 줄 수(값이 있는 줄 기준). 1행에 표 제목이 있는 명단을 위해 첫 줄만 보지 않습니다(2026-12-24)
+const NO_TITLE_WARNING = "제목 줄을 찾지 못했어요. 엑셀 파일 맨 위 줄에 '이름', '휴대폰', '반'처럼 칸 제목을 적어 저장한 뒤 다시 첨부해 주세요. 지금은 칸 제목 없이 읽어서 반은 넣지 못해요.";
+const NO_PHONE_WARNING = "번호 칸을 찾지 못했어요. 번호가 든 칸의 제목을 '휴대폰'으로 고쳐 저장한 뒤 다시 첨부해 주세요. 지금 적용하면 번호 없이 이름만 들어가요.";
 const XLSX_UNREADABLE = '엑셀 파일을 읽을 수 없습니다. 암호가 걸려 있으면 풀고, 엑셀에서 열리는지 확인해 주세요.';
 const NOTICE_MS = 15_000; // 오른쪽 아래 알림 팝업은 쌓였든 혼자든 15초 뒤 사라집니다(2026-12-16 개발자 답)
 const NOTICE_FADE_MS = 700; // 알림 팝업이 서서히 뜨고 사라지는 시간. board.css의 .notice 0.7s와 같아야 합니다(2026-12-18 개발자 요청)
@@ -101,6 +104,7 @@ let slide = '';
 let drawnQrUrl;
 let drawnDeviceIds = null;
 let pastedRows = null;
+let pastedUnresolved = 0; // 번호가 둘인데 아직 고르지 않은 줄 수. 적용 뒤 다시 고를 수 있다고 알리는 데 씁니다
 let rosterReads = 0; // 명단 파일을 읽기 시작한 횟수. 앞서 고른 파일의 결과가 늦게 와서 새 파일의 미리보기를 덮지 않게 합니다
 let polling = false;
 let toastTimer = null;
@@ -923,39 +927,103 @@ function parseTsv(text, sep = '\t') {
   return rows;
 }
 
+// 목적: 칸 글자 하나가 휴대폰번호 하나인지, 번호 둘 이상이 한 칸에 든 것인지 가립니다.
+// 이유: 번호 칸을 값으로 찾을 때와 한 칸에 번호가 둘인 줄(고르는 창)을 알아볼 때 같은 기준을 씁니다. 한 칸에 번호가 둘이면 숫자가 18~22자리가 되어, 이전에는 번호 칸 전체가 말없이 버려졌습니다(2026-12-23 피드백).
+// 방법: 숫자만 남겨 9~11자리면 'one'입니다. 아니면 0으로 시작하는 번호 모양(지역번호, 앞 3~4자리, 뒤 4자리. 사이는 하이픈·점·공백 가능)이 둘 이상 찾아질 때 'many'이고, 그 밖은 ''입니다.
+function phoneKind(value) {
+  const digits = value.replace(/\D/g, '');
+  if (digits.length >= 9 && digits.length <= 11) return 'one';
+  return numbersIn(value).length >= 2 ? 'many' : '';
+}
+
+// 목적: 칸 글자 안의 휴대폰번호를 글자 그대로 모두 찾습니다.
+// 이유: 번호가 둘인 칸에서 고를 후보를 보여 줘야 합니다. 구분 글자(/, 쉼표, 공백, 줄바꿈)는 파일마다 다릅니다.
+// 방법: 0으로 시작하는 번호 모양을 정규식으로 차례로 찾습니다. 붙어 있는 두 번호(01011112222…)도 11자리씩 나뉩니다.
+function numbersIn(value) {
+  return value.match(/0\d{1,2}[-.\s]?\d{3,4}[-.\s]?\d{4}/g) ?? [];
+}
+
 // 목적: 명단 파일에서 읽은 표(줄마다 칸 목록)를 [이름, 번호, 반] 행으로 바꿉니다.
-// 이유: 학원 명단에는 학교·학년 같은 다른 칸도 있고(DEC-12), '번호'라는 이름의 칸이 휴대폰이 아니라 줄 번호일 때도 있습니다. 엑셀은 숫자로 저장한 번호의 맨 앞 0을 지웁니다(01012345678 → 1012345678).
-// 방법: 맨 위의 빈 줄은 건너뛰고, 처음 값이 있는 줄에서 '이름' 칸을 찾으면 제목 줄로 봅니다. 번호 칸은 휴대폰·전화·연락처가 들어간 제목을 먼저 보고, 그중 값이 휴대폰번호처럼 보이는 칸을 고릅니다. 번호 칸 값이 0이 아닌 숫자로 시작하는 9~10자리 숫자뿐이면 앞에 0을 붙입니다. 우리나라 전화번호는 모두 0으로 시작합니다. 제목 줄이 없으면 첫 칸을 이름으로 봅니다. 이름이 빈 줄은 건너뜁니다. lines는 빈 자리가 있는 배열일 수 있고, 줄 번호는 배열의 자리(엑셀의 행 번호)를 따릅니다.
+// 이유: 학원 명단에는 학교·학년 같은 다른 칸도 있고(DEC-12), '번호'라는 이름의 칸이 휴대폰이 아니라 줄 번호일 때도 있습니다. 엑셀은 숫자로 저장한 번호의 맨 앞 0을 지웁니다(01012345678 → 1012345678). 제목 줄을 알아보지 못하면 번호와 반을 말없이 버리고 이름만 넣던 결함(R5, 2026-12-23 피드백)을 고치려고, 제목 줄을 찾는 범위와 낱말을 넓히고 못 찾았을 때의 짐작과 알림을 더했습니다(2026-12-24 개발자 답 (가)~(바)).
+// 방법: 값이 있는 줄 가운데 위쪽 HEADER_SCAN_LINES(5)줄에서 이름 제목이 든 줄을 찾으면 제목 줄이고, 그 위 줄은 건너뜁니다. 이름 제목은 칸 글자가 이름·성명·성함·학생명·원생명·학생과 똑같은 것이고, 맨 윗줄은 이름·성명·성함이 들어 있는 것도 됩니다. 학생명·원생명은 똑같을 때만 보는데, 표 제목 '2026 원생 명단'의 공백을 지우면 '원생명단'이 되어 '원생명'이 들어 있기 때문입니다. 맨 윗줄이 아닌 줄도 똑같을 때만 보아 이름에 '이름'이 든 학생 줄을 제목으로 오인하지 않게 합니다. 번호 칸은 휴대폰·전화·연락처·HP 같은 제목을 먼저 보고, 그다음 '번호'가 든 제목을 보며, 값이 휴대폰번호처럼 보이는 칸만 고릅니다. 제목으로 못 찾으면 이름·반이 아닌 칸 가운데 값이 휴대폰번호처럼 보이는 첫 칸을 번호 칸으로 짐작합니다(phoneGuessed). 제목 줄이 없으면 번호 칸이 아니고 숫자만 든(줄 번호) 칸도 아닌 첫 칸을 이름으로 짐작하고, 반은 짐작하지 않습니다. 번호 칸 값이 0이 아닌 숫자로 시작하는 9~10자리 숫자뿐이면 앞에 0을 붙입니다. 우리나라 전화번호는 모두 0으로 시작합니다. 번호가 둘 든 칸은 그대로 두고 multi에 후보를 적어 둡니다(서버가 읽지 못한 줄로 돌리면 고르는 창이 그 자리를 채웁니다). 이름이 빈 줄은 건너뜁니다. lines는 빈 자리가 있는 배열일 수 있고, 줄 번호는 배열의 자리(엑셀의 행 번호)를 따릅니다.
 function parsePaste(lines) {
-  const first = lines.findIndex((cells) => cells !== undefined && cells.some((c) => c !== ''));
-  const header = first === -1 ? [] : lines[first];
-  const titles = header.map((cell) => cell.replace(/\s/g, ''));
-  const nameCol = titles.findIndex((c) => c.includes('이름') || c.includes('성명'));
-  const hasHeader = nameCol !== -1;
+  const filled = [];
+  lines.forEach((cells, index) => {
+    if (cells !== undefined && cells.some((c) => c !== '')) filled.push(index);
+  });
+  const strip = (cell) => cell.replace(/\s/g, '');
+  const NAME_WORDS = ['이름', '성명', '성함', '학생명', '원생명', '학생'];
+  const isNameTitle = (title, exact) => NAME_WORDS.includes(title) || (!exact && /이름|성명|성함/.test(title));
+  let headerAt = -1;
+  filled.slice(0, HEADER_SCAN_LINES).some((index, n) => {
+    if (!lines[index].some((cell) => isNameTitle(strip(cell), n > 0))) return false;
+    headerAt = index;
+    return true;
+  });
+  const hasHeader = headerAt !== -1;
+  const exact = hasHeader && headerAt !== filled[0];
+  const titles = hasHeader ? lines[headerAt].map(strip) : [];
+  const dataLines = filled.filter((index) => (hasHeader ? index > headerAt : true));
+  const columnCount = Math.max(0, ...dataLines.map((index) => lines[index].length));
+  const valuesAt = (col) => dataLines.map((index) => lines[index][col] ?? '').filter((v) => v !== '');
   const looksLikePhones = (col) => {
-    const values = lines.slice(first + 1).map((cells) => (cells[col] ?? '').replace(/\D/g, '')).filter(Boolean);
-    return values.length > 0 && values.filter((v) => v.length >= 9 && v.length <= 11).length * 2 >= values.length;
+    const values = valuesAt(col).filter((v) => /\d/.test(v));
+    return values.length > 0 && values.filter((v) => phoneKind(v) !== '').length * 2 >= values.length;
   };
+  let nameCol = hasHeader ? titles.findIndex((c) => isNameTitle(c, exact)) : -1;
+  const classCol = hasHeader ? titles.findIndex((c, i) => i !== nameCol && (/타임|수업/.test(c) || /반$/.test(c))) : -1;
+  const PHONE_TITLE = /폰|휴대|전화|연락|모바일|phone|mobile|cell|tel|contact|(^|[^a-z])h\.?p([^a-z]|$)/i;
   const phoneCandidates = [
-    ...titles.flatMap((c, i) => (/휴대폰|핸드폰|전화|연락처/.test(c) ? [i] : [])),
-    ...titles.flatMap((c, i) => (/번호/.test(c) && !/휴대폰|핸드폰|전화|연락처/.test(c) ? [i] : [])),
+    ...titles.flatMap((c, i) => (PHONE_TITLE.test(c) && i !== nameCol && i !== classCol ? [i] : [])),
+    ...titles.flatMap((c, i) => (/번호/.test(c) && !PHONE_TITLE.test(c) && i !== nameCol && i !== classCol ? [i] : [])),
   ];
-  const phoneCol = hasHeader ? (phoneCandidates.find(looksLikePhones) ?? -1) : -1;
-  const classCol = hasHeader ? titles.findIndex((c) => /타임|수업/.test(c) || /반$/.test(c)) : -1;
+  let phoneCol = phoneCandidates.find(looksLikePhones) ?? -1;
+  let phoneGuessed = false;
+  if (phoneCol === -1) {
+    for (let col = 0; col < columnCount; col++) {
+      if (col === nameCol || col === classCol || !looksLikePhones(col)) continue;
+      phoneCol = col;
+      phoneGuessed = true;
+      break;
+    }
+  }
+  if (!hasHeader) {
+    const numbering = (col) => valuesAt(col).every((v) => /^\d{1,4}$/.test(v));
+    nameCol = 0;
+    for (let col = 0; col < columnCount; col++) {
+      if (col === phoneCol || numbering(col)) continue;
+      nameCol = col;
+      break;
+    }
+  }
   const phoneOf = (cells) => {
     const value = phoneCol === -1 ? '' : cells[phoneCol] ?? '';
     return /^[1-9]\d{8,9}$/.test(value) ? `0${value}` : value;
   };
   const rows = [];
   const lineNumbers = [];
-  lines.forEach((cells, index) => {
-    if (index < first || (hasHeader && index === first)) return;
-    const name = cells[hasHeader ? nameCol : 0] ?? '';
-    if (name === '') return;
-    rows.push([name, phoneOf(cells), classCol === -1 ? '' : cells[classCol] ?? '']);
+  const multi = new Map();
+  for (const index of dataLines) {
+    const cells = lines[index];
+    const name = cells[nameCol] ?? '';
+    if (name === '') continue;
+    const phone = phoneOf(cells);
+    if (phoneKind(phone) === 'many') multi.set(rows.length, numbersIn(phone));
+    rows.push([name, phone, classCol === -1 ? '' : cells[classCol] ?? '']);
     lineNumbers.push(index + 1);
-  });
-  return { rows, lineNumbers, hasHeader, phoneCol, classCol };
+  }
+  return {
+    rows,
+    lineNumbers,
+    hasHeader,
+    headerLine: hasHeader ? headerAt + 1 : 0,
+    skipped: hasHeader ? filled.filter((index) => index < headerAt).length : 0,
+    nameCol,
+    phoneCol,
+    classCol,
+    phoneGuessed,
+    multi,
+  };
 }
 
 // 목적: 첨부한 명단 파일(.xlsx, .txt)을 읽어 표(줄마다 칸 목록)로 돌려줍니다.
@@ -1101,11 +1169,12 @@ function zipPath(dir, target) {
 
 // 목적: 첨부한 명단 파일을 읽어 서버에 보내고 미리보기를 보여 줍니다. 아직 저장하지 않습니다.
 // 이유: 추가하거나 바꿀 학생과 건너뛸 행을 확인한 뒤에만 명단이 바뀌어야 합니다(DEC-12, 2026-12-14 "가"안). 붙여넣기 칸 대신 파일을 받습니다(2026-12-23 요청 4).
-// 방법: 읽은 파일 이름을 먼저 적고, readRosterFile과 parsePaste로 행을 만든 뒤 크기를 확인하고 /api/import/preview를 부릅니다. 그사이 다른 파일을 고르면(rosterReads가 바뀜) 이 결과는 버립니다. 결과를 추가·바꿈·그대로·퇴원생·명단 파일에 없음·읽지 못함으로 나눠 그리고, 추가하거나 바꿀 학생이 있으면 "적용하기"를 켭니다.
+// 방법: 읽은 파일 이름을 먼저 적고, readRosterFile과 parsePaste로 행을 만든 뒤 showPreview로 넘깁니다. 그사이 다른 파일을 고르면(rosterReads가 바뀜) 이 결과는 버립니다.
 async function checkPaste(file) {
   const read = ++rosterReads;
   pasteApplyBtn.disabled = true;
   pastedRows = null;
+  pastedUnresolved = 0;
   pastePreview.replaceChildren();
   addPreviewLine(`읽은 파일: ${file.name}`);
   let lines;
@@ -1119,9 +1188,20 @@ async function checkPaste(file) {
   const parsed = parsePaste(lines);
   if (parsed.rows.length === 0) {
     addPreviewLine('명단 파일에서 학생 이름을 찾지 못했습니다.');
-    addPreviewLine("첫 줄에 '이름' 칸 제목이 있고, 그 아래 줄에 학생 이름이 있는지 확인해 주세요.");
+    addPreviewLine(`맨 위 ${HEADER_SCAN_LINES}줄 안에 '이름' 칸 제목이 있고, 그 아래 줄에 학생 이름이 있는지 확인해 주세요.`);
     return;
   }
+  parsed.fileName = file.name;
+  parsed.choice = new Map();
+  await showPreview(parsed, read);
+}
+
+// 목적: 읽은 명단 행을 서버에 보내 계산한 미리보기를 그립니다. 경고, 가져올 칸, 짐작한 칸, 번호를 고르는 창도 여기서 그립니다. 아직 저장하지 않습니다.
+// 이유: 번호가 둘인 줄에서 번호를 고르면 파일을 다시 읽지 않고 같은 행으로 미리보기만 다시 그려야 합니다(2026-12-24 개발자 답 (바)). 제목 줄을 못 찾아 번호나 반이 빠지는 것을 적용하기 전에 알려야 합니다(R5, (가)).
+// 방법: 크기를 확인하고 /api/import/preview를 부릅니다. 그사이 다른 파일을 고르거나 다시 그리면(rosterReads가 바뀜) 이 결과는 버립니다. 답이 오면 스크롤 위치를 기억한 채 미리보기를 지우고, 경고를 맨 위에 그립니다. 번호가 둘인 줄이 있으면 고르는 상자를 "추가할 학생" 위에 둡니다(아래에 두면 미리보기를 스크롤해야 보입니다). 그다음 결과를 추가·바꿈·그대로·퇴원생·명단 파일에 없음·읽지 못함으로 나눠 그리고, 아직 고르지 않은 줄 수를 pastedUnresolved에 적습니다. 추가하거나 바꿀 학생이 있으면 "적용하기"를 켭니다.
+async function showPreview(parsed, read) {
+  pasteApplyBtn.disabled = true;
+  pastedRows = null;
   if (new Blob([JSON.stringify({ rows: parsed.rows })]).size > PASTE_BYTES_MAX) {
     addPreviewLine('한 번에 넣기에는 학생이 너무 많습니다. 명단을 두세 개의 파일로 나눠 하나씩 첨부해 주세요.');
     return;
@@ -1134,11 +1214,21 @@ async function checkPaste(file) {
     return;
   }
   if (read !== rosterReads) return;
+  const scrolled = pastePreview.scrollTop;
+  pastePreview.replaceChildren();
+  addPreviewLine(`읽은 파일: ${parsed.fileName}`);
   const preview = data.preview;
-  const columns = [parsed.hasHeader ? '이름' : '첫 칸(이름)'];
+  if (!parsed.hasHeader) addPreviewWarning(NO_TITLE_WARNING);
+  if (parsed.phoneCol === -1) addPreviewWarning(NO_PHONE_WARNING);
+  const columns = [parsed.hasHeader || parsed.nameCol > 0 ? '이름' : '첫 칸(이름)'];
   if (parsed.phoneCol !== -1) columns.push('번호');
   if (parsed.classCol !== -1) columns.push('반');
   addPreviewLine(`가져올 칸: ${columns.join(', ')}`);
+  if (parsed.skipped > 0) addPreviewLine(`제목 줄: ${parsed.headerLine}번째 줄(위쪽 ${parsed.skipped}줄은 건너뛰었어요)`);
+  if (!parsed.hasHeader && parsed.nameCol > 0) addPreviewLine(`이름 칸: ${parsed.nameCol + 1}번째 칸(제목이 없어 짐작했어요)`);
+  if (parsed.phoneGuessed) addPreviewLine(`번호 칸: ${parsed.phoneCol + 1}번째 칸(제목을 알아보지 못해 값을 보고 짐작했어요)`);
+  if (parsed.hasHeader && parsed.classCol === -1) addPreviewLine("반 칸이 없어서 반은 넣지 않아요. 반을 넣으려면 제목이 '반'이나 '타임'인 칸을 만들어 주세요.");
+  if (parsed.multi.size > 0) drawPhonePicks(parsed);
   addPreviewHeading(`추가할 학생 ${preview.add.length}명`);
   if (preview.add.length > 0) addPreviewLine(preview.add.map((a) => a.name).join(', '));
   if (preview.update.length > 0) {
@@ -1161,12 +1251,55 @@ async function checkPaste(file) {
   }
   if (preview.bad.length > 0) {
     addPreviewHeading(`읽지 못한 줄 ${preview.bad.length}개`);
-    for (const b of preview.bad) addPreviewLine(`${parsed.lineNumbers[b.line - 1]}번째 줄: ${b.reason}`);
+    for (const b of preview.bad) {
+      const index = b.line - 1;
+      const unpicked = parsed.multi.has(index) && !parsed.choice.has(index);
+      addPreviewLine(`${parsed.lineNumbers[index]}번째 줄: ${unpicked ? '한 칸에 번호가 둘이에요. 위에서 번호를 골라 주세요.' : b.reason}`);
+    }
   }
+  pastedUnresolved = [...parsed.multi.keys()].filter((index) => !parsed.choice.has(index)).length;
   if (preview.add.length > 0 || preview.update.length > 0) {
     pastedRows = parsed.rows;
     pasteApplyBtn.disabled = false;
   }
+  pastePreview.scrollTop = scrolled;
+}
+
+// 목적: 한 칸에 번호가 둘 이상인 줄마다 어떤 번호를 넣을지 고르는 상자를 미리보기에 그립니다.
+// 이유: 둘 중 학생 본인 번호가 무엇인지는 파일만으로 알 수 없고, 출석 기기는 저장된 번호 뒤 4자리만 봅니다(2026-12-24 개발자 답 (바)). 고르지 않은 줄은 읽지 못한 줄로 남아 들어가지 않고, 파일을 다시 첨부하면 이 상자가 다시 뜹니다.
+// 방법: 줄마다 fieldset에 후보 번호 라디오와 "번호 넣지 않기"를 둡니다. 번호는 파일에 적힌 글자 그대로 textContent로 보입니다(교사 PC 화면에만 열립니다). 이미 고른 값은 choice에서 읽어 체크하고, 바꾸면 choosePhone을 부릅니다.
+function drawPhonePicks(parsed) {
+  addPreviewHeading(`번호를 고를 줄 ${parsed.multi.size}개`);
+  addPreviewLine('한 칸에 번호가 둘 이상이에요. 학생 본인 번호를 골라 주세요. 고르지 않으면 이 줄은 넣지 않아요.');
+  for (const [index, numbers] of parsed.multi) {
+    const box = document.createElement('fieldset');
+    box.className = 'pick';
+    const legend = document.createElement('legend');
+    legend.textContent = `${parsed.lineNumbers[index]}번째 줄 ${parsed.rows[index][0]}`;
+    box.append(legend);
+    for (const number of [...numbers, '']) {
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = `pick-${index}`;
+      input.checked = parsed.choice.get(index) === number;
+      input.addEventListener('change', () => choosePhone(parsed, index, number));
+      const text = document.createElement('span');
+      text.textContent = number === '' ? '번호 넣지 않기' : number;
+      label.append(input, text);
+      box.append(label);
+    }
+    pastePreview.append(box);
+  }
+}
+
+// 목적: 번호가 둘인 줄에서 고른 번호를 그 줄에 넣고 미리보기를 다시 그립니다.
+// 이유: 고른 줄은 읽을 수 있는 줄이 되어 "추가할 학생"에 올라야 합니다. 다른 번호로 다시 고를 수도 있어야 합니다.
+// 방법: choice에 고른 값('' 은 번호 넣지 않기)을 적고, 그 줄의 번호 칸을 고른 값으로 바꾼 뒤, 파일을 다시 읽지 않고 같은 행으로 showPreview를 부릅니다. rosterReads를 올려 앞서 보낸 요청의 결과는 버립니다.
+async function choosePhone(parsed, index, number) {
+  parsed.choice.set(index, number);
+  parsed.rows[index][1] = number;
+  await showPreview(parsed, ++rosterReads);
 }
 
 // 목적: 미리보기에 소제목 한 줄을 더합니다.
@@ -1187,14 +1320,26 @@ function addPreviewLine(text) {
   pastePreview.append(line);
 }
 
+// 목적: 미리보기에 눈에 띄는 경고 한 줄을 더합니다.
+// 이유: 제목 줄이나 번호 칸을 못 찾으면 번호와 반이 빠진 채 적용되므로, 일반 안내 글에 묻히면 안 됩니다(R5, 2026-12-24 개발자 답 (가)).
+// 방법: addPreviewLine과 같게 p를 textContent로 만들고 warn 클래스를 붙입니다. 적용하기는 막지 않습니다.
+function addPreviewWarning(text) {
+  const line = document.createElement('p');
+  line.className = 'warn';
+  line.textContent = text;
+  pastePreview.append(line);
+}
+
 // 목적: 미리보기에서 확인한 명단을 실제로 추가하고 바꿉니다.
 // 이유: 서버가 같은 계산을 다시 해서, 그 사이 바뀐 명단에도 맞게 적용합니다. 파일에 없는 재원생은 바꾸지 않으므로, 퇴원생이면 교사가 직접 퇴원 처리하도록 알립니다(2026-12-16 답).
-// 방법: 미리보기 때 만든 행을 /api/import/apply로 보내고, 추가·바꿈 수를 토스트로 알립니다. 파일에 없는 학생이 있으면 오른쪽 아래 팝업을 띄웁니다. 그다음 미리보기를 비우고 창을 닫습니다.
+// 방법: 미리보기 때 만든 행을 /api/import/apply로 보내고, 추가·바꿈 수를 토스트로 알립니다. 파일에 없는 학생이 있으면 오른쪽 아래 팝업을 띄웁니다. 번호를 고르지 않은 줄(서버가 읽지 못한 줄로 돌려 넣지 않은 줄)이 있으면 파일을 다시 첨부해 고를 수 있다고 팝업으로 알립니다. 그다음 미리보기를 비우고 창을 닫습니다.
 async function applyPaste() {
   if (!pastedRows) return;
   pasteApplyBtn.disabled = true;
+  const unresolved = pastedUnresolved;
   const data = await act('/api/import/apply', { rows: pastedRows });
   if (!data) return;
+  if (unresolved > 0) showNotice(`번호를 고르지 않은 줄이 ${unresolved}개 있어요. 파일을 다시 첨부하면 다시 고를 수 있어요.`);
   const { added, updated, missing } = data.imported;
   let done = '바뀐 학생이 없어요.';
   if (added > 0 && updated > 0) done = `${added}명을 추가하고 ${updated}명을 바꿨어요.`;
