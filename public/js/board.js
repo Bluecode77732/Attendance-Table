@@ -68,7 +68,9 @@ const pasteDialog = document.getElementById('paste-dialog');
 const rosterDrop = document.getElementById('roster-drop');
 const rosterInput = document.getElementById('roster-input');
 const pastePreview = document.getElementById('paste-preview');
-const pasteApplyBtn = document.getElementById('paste-apply');
+const rosterResultDialog = document.getElementById('roster-result-dialog');
+const rosterResult = document.getElementById('roster-result');
+const rosterApplyBtn = document.getElementById('roster-apply');
 const devicesDialog = document.getElementById('devices-dialog');
 const deviceQr = document.getElementById('device-qr');
 const deviceUrl = document.getElementById('device-url');
@@ -1167,28 +1169,30 @@ function zipPath(dir, target) {
   return parts.join('/');
 }
 
-// 목적: 첨부한 명단 파일을 읽어 서버에 보내고 미리보기를 보여 줍니다. 아직 저장하지 않습니다.
-// 이유: 추가하거나 바꿀 학생과 건너뛸 행을 확인한 뒤에만 명단이 바뀌어야 합니다(DEC-12, 2026-12-14 "가"안). 붙여넣기 칸 대신 파일을 받습니다(2026-12-23 요청 4).
-// 방법: 읽은 파일 이름을 먼저 적고, readRosterFile과 parsePaste로 행을 만든 뒤 showPreview로 넘깁니다. 그사이 다른 파일을 고르면(rosterReads가 바뀜) 이 결과는 버립니다.
+// 목적: 첨부한 명단 파일을 읽어 서버에 보내고 결과 팝업을 저절로 띄웁니다. 아직 저장하지 않습니다.
+// 이유: 추가하거나 바꿀 학생과 건너뛸 행을 확인한 뒤에만 명단이 바뀌어야 합니다(DEC-12, 2026-12-14 "가"안). 붙여넣기 칸 대신 파일을 받습니다(2026-12-23 요청 4). 읽을 수 없는 파일은 보여 줄 표가 없어, 팝업 없이 창 안에 까닭과 고치는 길만 적습니다(R7, 2026-12-24 개발자 답 (라)).
+// 방법: 앞서 열린 결과 팝업을 닫고 지운 뒤, 읽은 파일 이름을 창 안에 적고, readRosterFile과 parsePaste로 행을 만들어 showPreview로 넘깁니다. 그사이 다른 파일을 고르면(rosterReads가 바뀜) 이 결과는 버립니다.
 async function checkPaste(file) {
   const read = ++rosterReads;
-  pasteApplyBtn.disabled = true;
+  rosterApplyBtn.disabled = true;
   pastedRows = null;
   pastedUnresolved = 0;
+  rosterResultDialog.close();
+  rosterResult.replaceChildren();
   pastePreview.replaceChildren();
-  addPreviewLine(`읽은 파일: ${file.name}`);
+  addPreviewLine(`읽은 파일: ${file.name}`, pastePreview);
   let lines;
   try {
     lines = await readRosterFile(file);
   } catch (e) {
-    if (read === rosterReads) addPreviewLine(e.message);
+    if (read === rosterReads) addPreviewLine(e.message, pastePreview);
     return;
   }
   if (read !== rosterReads) return;
   const parsed = parsePaste(lines);
   if (parsed.rows.length === 0) {
-    addPreviewLine('명단 파일에서 학생 이름을 찾지 못했습니다.');
-    addPreviewLine(`맨 위 ${HEADER_SCAN_LINES}줄 안에 '이름' 칸 제목이 있고, 그 아래 줄에 학생 이름이 있는지 확인해 주세요.`);
+    addPreviewLine('명단 파일에서 학생 이름을 찾지 못했습니다.', pastePreview);
+    addPreviewLine(`맨 위 ${HEADER_SCAN_LINES}줄 안에 '이름' 칸 제목이 있고, 그 아래 줄에 학생 이름이 있는지 확인해 주세요.`, pastePreview);
     return;
   }
   parsed.fileName = file.name;
@@ -1196,30 +1200,32 @@ async function checkPaste(file) {
   await showPreview(parsed, read);
 }
 
-// 목적: 읽은 명단 행을 서버에 보내 계산한 미리보기를 그립니다. 경고, 가져올 칸, 짐작한 칸, 번호를 고르는 창도 여기서 그립니다. 아직 저장하지 않습니다.
-// 이유: 번호가 둘인 줄에서 번호를 고르면 파일을 다시 읽지 않고 같은 행으로 미리보기만 다시 그려야 합니다(2026-12-24 개발자 답 (바)). 제목 줄을 못 찾아 번호나 반이 빠지는 것을 적용하기 전에 알려야 합니다(R5, (가)).
-// 방법: 크기를 확인하고 /api/import/preview를 부릅니다. 그사이 다른 파일을 고르거나 다시 그리면(rosterReads가 바뀜) 이 결과는 버립니다. 답이 오면 스크롤 위치를 기억한 채 미리보기를 지우고, 경고를 맨 위에 그립니다. 번호가 둘인 줄이 있으면 고르는 상자를 "추가할 학생" 위에 둡니다(아래에 두면 미리보기를 스크롤해야 보입니다). 그다음 결과를 추가·바꿈·그대로·퇴원생·명단 파일에 없음·읽지 못함으로 나눠 그리고, 아직 고르지 않은 줄 수를 pastedUnresolved에 적습니다. 추가하거나 바꿀 학생이 있으면 "적용하기"를 켭니다.
+// 목적: 읽은 명단 행을 서버에 보내 계산한 결과를 팝업(#roster-result-dialog)에 그리고 저절로 엽니다. 창 안에는 한 줄 요약과 "결과 다시 보기"만 남깁니다. 아직 저장하지 않습니다.
+// 이유: 원장이 결과를 한눈에 잡도록 읽은 표 전체와 읽지 못한 줄을 팝업에 보이고, 경고·번호 고르기·"적용하기"도 그 안에 모읍니다(R7, 2026-12-24 개발자 답 (가)~(마)). 번호가 둘인 줄에서 번호를 고르면 파일을 다시 읽지 않고 같은 행으로 결과만 다시 그려야 합니다(2026-12-24 개발자 답 (바)). 제목 줄을 못 찾아 번호나 반이 빠지는 것을 적용하기 전에 알려야 합니다(R5, (가)).
+// 방법: 크기를 확인하고 /api/import/preview를 부릅니다. 실패하면 팝업 없이 failPreview로 창 안에 까닭을 적습니다. 그사이 다른 파일을 고르거나 다시 그리면(rosterReads가 바뀜) 이 결과는 버립니다. 답이 오면 팝업의 스크롤 위치를 기억한 채 지우고, 경고, 읽은 칸, 번호 고르기, 인원 수, 표, 읽지 못한 줄 순으로 그립니다. 번호 고르기는 표 위에 둡니다(아래에 두면 스크롤해야 보입니다). 아직 고르지 않은 줄 수는 pastedUnresolved에 적고, 추가하거나 바꿀 학생이 있으면 "적용하기"를 켭니다. 팝업이 이미 열려 있으면 다시 열지 않아 겹치지 않습니다.
 async function showPreview(parsed, read) {
-  pasteApplyBtn.disabled = true;
+  rosterApplyBtn.disabled = true;
   pastedRows = null;
   if (new Blob([JSON.stringify({ rows: parsed.rows })]).size > PASTE_BYTES_MAX) {
-    addPreviewLine('한 번에 넣기에는 학생이 너무 많습니다. 명단을 두세 개의 파일로 나눠 하나씩 첨부해 주세요.');
+    failPreview(parsed, '한 번에 넣기에는 학생이 너무 많습니다. 명단을 두세 개의 파일로 나눠 하나씩 첨부해 주세요.');
     return;
   }
   let data;
   try {
     data = await api('/api/import/preview', { rows: parsed.rows });
   } catch (e) {
-    if (read === rosterReads) addPreviewLine(e.message);
+    if (read === rosterReads) failPreview(parsed, e.message, true);
     return;
   }
   if (read !== rosterReads) return;
-  const scrolled = pastePreview.scrollTop;
-  pastePreview.replaceChildren();
-  addPreviewLine(`읽은 파일: ${parsed.fileName}`);
+  const scrolled = rosterResult.scrollTop;
+  rosterResult.replaceChildren();
   const preview = data.preview;
+  const unread = new Set(preview.bad.map((b) => b.line - 1));
+  const withPhone = parsed.rows.filter((row, index) => row[1] !== '' && !unread.has(index)).length;
   if (!parsed.hasHeader) addPreviewWarning(NO_TITLE_WARNING);
   if (parsed.phoneCol === -1) addPreviewWarning(NO_PHONE_WARNING);
+  addPreviewLine(`읽은 파일: ${parsed.fileName}`);
   const columns = [parsed.hasHeader || parsed.nameCol > 0 ? '이름' : '첫 칸(이름)'];
   if (parsed.phoneCol !== -1) columns.push('번호');
   if (parsed.classCol !== -1) columns.push('반');
@@ -1229,26 +1235,19 @@ async function showPreview(parsed, read) {
   if (parsed.phoneGuessed) addPreviewLine(`번호 칸: ${parsed.phoneCol + 1}번째 칸(제목을 알아보지 못해 값을 보고 짐작했어요)`);
   if (parsed.hasHeader && parsed.classCol === -1) addPreviewLine("반 칸이 없어서 반은 넣지 않아요. 반을 넣으려면 제목이 '반'이나 '타임'인 칸을 만들어 주세요.");
   if (parsed.multi.size > 0) drawPhonePicks(parsed);
-  addPreviewHeading(`추가할 학생 ${preview.add.length}명`);
-  if (preview.add.length > 0) addPreviewLine(preview.add.map((a) => a.name).join(', '));
-  if (preview.update.length > 0) {
-    addPreviewHeading(`번호나 반을 바꿀 학생 ${preview.update.length}명`);
-    addPreviewLine(preview.update.map((u) => `${u.name}(${[u.phone !== null ? '번호' : '', u.classNames !== null ? '반' : ''].filter(Boolean).join(', ')})`).join(', '));
-  }
-  if (preview.exists.length > 0) {
-    addPreviewHeading(`바뀌는 것이 없는 학생 ${preview.exists.length}명`);
-    addPreviewLine(preview.exists.join(', '));
-  }
+  addPreviewHeading(`학생 ${parsed.rows.length}명(번호가 있는 학생 ${withPhone}명)`);
+  addPreviewLine(`추가할 학생 ${preview.add.length}명`);
+  if (preview.update.length > 0) addPreviewLine(`번호나 반을 바꿀 학생 ${preview.update.length}명`);
+  if (preview.exists.length > 0) addPreviewLine(`바뀌는 것이 없는 학생 ${preview.exists.length}명`);
   if (preview.left.length > 0) {
-    addPreviewHeading(`퇴원생이라 바꾸지 않을 학생 ${preview.left.length}명`);
-    addPreviewLine(preview.left.join(', '));
+    addPreviewLine(`퇴원생이라 바꾸지 않을 학생 ${preview.left.length}명`);
     addPreviewLine('다시 다니면 위쪽 "퇴원생"에서 "복귀"를 누른 뒤 파일을 다시 첨부해 주세요.');
   }
   if (preview.missing.length > 0) {
-    addPreviewHeading(`명단 파일에 없는 학생 ${preview.missing.length}명`);
-    addPreviewLine(preview.missing.join(', '));
+    addPreviewLine(`명단 파일에 없는 학생 ${preview.missing.length}명`);
     addPreviewLine("명단 파일에 없는 학생은 바꾸지 않아요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.");
   }
+  drawRosterTable(parsed.rows);
   if (preview.bad.length > 0) {
     addPreviewHeading(`읽지 못한 줄 ${preview.bad.length}개`);
     for (const b of preview.bad) {
@@ -1260,12 +1259,64 @@ async function showPreview(parsed, read) {
   pastedUnresolved = [...parsed.multi.keys()].filter((index) => !parsed.choice.has(index)).length;
   if (preview.add.length > 0 || preview.update.length > 0) {
     pastedRows = parsed.rows;
-    pasteApplyBtn.disabled = false;
+    rosterApplyBtn.disabled = false;
   }
-  pastePreview.scrollTop = scrolled;
+  drawResultSummary(parsed);
+  if (!rosterResultDialog.open) rosterResultDialog.showModal();
+  rosterResult.scrollTop = scrolled;
 }
 
-// 목적: 한 칸에 번호가 둘 이상인 줄마다 어떤 번호를 넣을지 고르는 상자를 미리보기에 그립니다.
+// 목적: 읽은 명단 행을 이름 | 번호 | 반 표로 팝업에 그립니다.
+// 이유: 원장이 파일에서 읽은 내용을 한눈에 확인해야 합니다(R7, 2026-12-24 개발자 답 (가): 읽은 표 전체). 번호는 파일에 적힌 글자 그대로 보입니다.
+// 방법: 머리 한 줄과 학생마다 한 줄을 만들고, 칸 글자는 모두 textContent로 넣습니다. 번호가 둘인 줄에서 고른 번호는 rows에 이미 들어 있습니다(choosePhone).
+function drawRosterTable(rows) {
+  const table = document.createElement('table');
+  table.className = 'result-table';
+  const head = table.createTHead().insertRow();
+  for (const title of ['이름', '번호', '반']) {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = title;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const row of rows) {
+    const tr = body.insertRow();
+    for (const cell of row) tr.insertCell().textContent = cell;
+  }
+  rosterResult.append(table);
+}
+
+// 목적: 명단 넣기 창 안의 미리보기 자리에 한 줄 요약과 "결과 다시 보기" 버튼을 둡니다.
+// 이유: 자세한 결과는 팝업에 있고, 같은 내용이 두 번 나오면 헷갈립니다(R7, (다)). 팝업을 "닫기"로 닫아도 파일을 다시 고르지 않고 결과를 다시 볼 수 있어야 합니다((나)).
+// 방법: 창 안 미리보기를 지우고 "읽은 파일: 이름 · 학생 N명"과 버튼을 둡니다. 버튼은 팝업이 닫혀 있을 때만 엽니다.
+function drawResultSummary(parsed) {
+  pastePreview.replaceChildren();
+  addPreviewLine(`읽은 파일: ${parsed.fileName} · 학생 ${parsed.rows.length}명`, pastePreview);
+  const again = document.createElement('button');
+  again.id = 'roster-reopen';
+  again.type = 'button';
+  again.className = 'btn result-reopen';
+  again.textContent = '결과 다시 보기';
+  again.addEventListener('click', () => {
+    if (!rosterResultDialog.open) rosterResultDialog.showModal();
+  });
+  pastePreview.append(again);
+}
+
+// 목적: 서버가 명단을 받지 않았을 때 팝업 없이 창 안에 까닭을 적습니다.
+// 이유: 보여 줄 표가 없는데 팝업을 열면 빈 화면이 됩니다. 원장이 무엇을 고치면 되는지 까닭 밑에 짧게 적어야 합니다(R7, 2026-12-24 개발자 답 (라)).
+// 방법: 열려 있을 수 있는 팝업(번호를 고르다 실패한 경우)을 닫고 비운 뒤, 창 안 미리보기를 파일 이름과 까닭으로 다시 씁니다. hint가 참이면 "파일을 고쳐 다시 첨부해 주세요."를 덧붙입니다. 이 메시지에는 이미 고치는 길이 든 것도 있어 hint를 따로 받습니다.
+function failPreview(parsed, message, hint = false) {
+  rosterResultDialog.close();
+  rosterResult.replaceChildren();
+  pastePreview.replaceChildren();
+  addPreviewLine(`읽은 파일: ${parsed.fileName}`, pastePreview);
+  addPreviewLine(message, pastePreview);
+  if (hint) addPreviewLine('파일을 고쳐 다시 첨부해 주세요.', pastePreview);
+}
+
+// 목적: 한 칸에 번호가 둘 이상인 줄마다 어떤 번호를 넣을지 고르는 상자를 결과 팝업의 표 위에 그립니다.
 // 이유: 둘 중 학생 본인 번호가 무엇인지는 파일만으로 알 수 없고, 출석 기기는 저장된 번호 뒤 4자리만 봅니다(2026-12-24 개발자 답 (바)). 고르지 않은 줄은 읽지 못한 줄로 남아 들어가지 않고, 파일을 다시 첨부하면 이 상자가 다시 뜹니다.
 // 방법: 줄마다 fieldset에 후보 번호 라디오와 "번호 넣지 않기"를 둡니다. 번호는 파일에 적힌 글자 그대로 textContent로 보입니다(교사 PC 화면에만 열립니다). 이미 고른 값은 choice에서 읽어 체크하고, 바꾸면 choosePhone을 부릅니다.
 function drawPhonePicks(parsed) {
@@ -1289,11 +1340,11 @@ function drawPhonePicks(parsed) {
       label.append(input, text);
       box.append(label);
     }
-    pastePreview.append(box);
+    rosterResult.append(box);
   }
 }
 
-// 목적: 번호가 둘인 줄에서 고른 번호를 그 줄에 넣고 미리보기를 다시 그립니다.
+// 목적: 번호가 둘인 줄에서 고른 번호를 그 줄에 넣고 결과 팝업을 다시 그립니다.
 // 이유: 고른 줄은 읽을 수 있는 줄이 되어 "추가할 학생"에 올라야 합니다. 다른 번호로 다시 고를 수도 있어야 합니다.
 // 방법: choice에 고른 값('' 은 번호 넣지 않기)을 적고, 그 줄의 번호 칸을 고른 값으로 바꾼 뒤, 파일을 다시 읽지 않고 같은 행으로 showPreview를 부릅니다. rosterReads를 올려 앞서 보낸 요청의 결과는 버립니다.
 async function choosePhone(parsed, index, number) {
@@ -1302,40 +1353,40 @@ async function choosePhone(parsed, index, number) {
   await showPreview(parsed, ++rosterReads);
 }
 
-// 목적: 미리보기에 소제목 한 줄을 더합니다.
-// 이유: 추가, 건너뜀, 오류를 나눠 보여 줍니다.
-// 방법: h3를 textContent로 만들어 붙입니다.
-function addPreviewHeading(text) {
+// 목적: 결과 팝업(기본)이나 창 안 미리보기 자리에 소제목 한 줄을 더합니다.
+// 이유: 인원 수, 읽지 못한 줄을 나눠 보여 줍니다. 결과가 팝업으로 옮겨 가서(R7) 붙일 자리를 고를 수 있어야 합니다.
+// 방법: h3를 textContent로 만들어 into(기본 rosterResult)에 붙입니다.
+function addPreviewHeading(text, into = rosterResult) {
   const heading = document.createElement('h3');
   heading.textContent = text;
-  pastePreview.append(heading);
+  into.append(heading);
 }
 
-// 목적: 미리보기에 글 한 줄을 더합니다.
-// 이유: 학생 이름이 들어가는 글이라 innerHTML을 쓰지 않습니다.
-// 방법: p를 textContent로 만들어 붙입니다.
-function addPreviewLine(text) {
+// 목적: 결과 팝업(기본)이나 창 안 미리보기 자리에 글 한 줄을 더합니다.
+// 이유: 학생 이름이 들어가는 글이라 innerHTML을 쓰지 않습니다. 창 안 한 줄 요약과 오류 안내는 창 쪽 자리에 붙입니다(R7).
+// 방법: p를 textContent로 만들어 into(기본 rosterResult)에 붙입니다.
+function addPreviewLine(text, into = rosterResult) {
   const line = document.createElement('p');
   line.textContent = text;
-  pastePreview.append(line);
+  into.append(line);
 }
 
-// 목적: 미리보기에 눈에 띄는 경고 한 줄을 더합니다.
-// 이유: 제목 줄이나 번호 칸을 못 찾으면 번호와 반이 빠진 채 적용되므로, 일반 안내 글에 묻히면 안 됩니다(R5, 2026-12-24 개발자 답 (가)).
-// 방법: addPreviewLine과 같게 p를 textContent로 만들고 warn 클래스를 붙입니다. 적용하기는 막지 않습니다.
+// 목적: 결과 팝업에 눈에 띄는 경고 한 줄을 더합니다.
+// 이유: 제목 줄이나 번호 칸을 못 찾으면 번호와 반이 빠진 채 적용되므로, 일반 안내 글에 묻히면 안 됩니다(R5, 2026-12-24 개발자 답 (가)). 경고는 팝업 안에서 표와 함께 봅니다(R7, (마)).
+// 방법: addPreviewLine과 같게 p를 textContent로 만들고 warn 클래스를 붙여 rosterResult에 붙입니다. 적용하기는 막지 않습니다.
 function addPreviewWarning(text) {
   const line = document.createElement('p');
   line.className = 'warn';
   line.textContent = text;
-  pastePreview.append(line);
+  rosterResult.append(line);
 }
 
-// 목적: 미리보기에서 확인한 명단을 실제로 추가하고 바꿉니다.
+// 목적: 결과 팝업에서 확인한 명단을 실제로 추가하고 바꿉니다.
 // 이유: 서버가 같은 계산을 다시 해서, 그 사이 바뀐 명단에도 맞게 적용합니다. 파일에 없는 재원생은 바꾸지 않으므로, 퇴원생이면 교사가 직접 퇴원 처리하도록 알립니다(2026-12-16 답).
-// 방법: 미리보기 때 만든 행을 /api/import/apply로 보내고, 추가·바꿈 수를 토스트로 알립니다. 파일에 없는 학생이 있으면 오른쪽 아래 팝업을 띄웁니다. 번호를 고르지 않은 줄(서버가 읽지 못한 줄로 돌려 넣지 않은 줄)이 있으면 파일을 다시 첨부해 고를 수 있다고 팝업으로 알립니다. 그다음 미리보기를 비우고 창을 닫습니다.
+// 방법: 결과 팝업을 그릴 때 만든 행을 /api/import/apply로 보내고, 추가·바꿈 수를 토스트로 알립니다. 파일에 없는 학생이 있으면 오른쪽 아래 팝업을 띄웁니다. 번호를 고르지 않은 줄(서버가 읽지 못한 줄로 돌려 넣지 않은 줄)이 있으면 파일을 다시 첨부해 고를 수 있다고 팝업으로 알립니다. 그다음 창 안 요약과 결과 팝업을 비우고, 팝업과 명단 넣기 창을 함께 닫습니다.
 async function applyPaste() {
   if (!pastedRows) return;
-  pasteApplyBtn.disabled = true;
+  rosterApplyBtn.disabled = true;
   const unresolved = pastedUnresolved;
   const data = await act('/api/import/apply', { rows: pastedRows });
   if (!data) return;
@@ -1348,7 +1399,9 @@ async function applyPaste() {
   showToast(done, 4000, 'info');
   if (missing > 0) showNotice(`명단 파일에 없는 학생이 ${missing}명 있어요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.`);
   pastePreview.replaceChildren();
+  rosterResult.replaceChildren();
   pastedRows = null;
+  rosterResultDialog.close();
   pasteDialog.close();
 }
 
@@ -1541,7 +1594,7 @@ async function onRegisterDrop(event) {
   if (data && !data.found) showToast('놓은 파일을 찾지 못해 파일 선택 창을 띄웠어요. 창에서 같은 파일을 골라 주세요.', 6000, 'info');
 }
 
-// 목적: 명단 파일 자리에 놓은 파일을 읽어 미리보기를 보여 줍니다.
+// 목적: 명단 파일 자리에 놓은 파일을 읽어 결과 팝업을 띄웁니다.
 // 이유: 원장이 명단 파일을 파일 탐색기에서 끌어 올 수 있어야 합니다(2026-12-23 요청 4). 학원 명부와 달리 내용만 있으면 되므로 서버가 파일을 찾지 않습니다.
 // 방법: 브라우저가 파일을 열지 않게 막고, 첫 파일만 checkPaste로 넘깁니다.
 function onRosterDrop(event) {
@@ -1896,7 +1949,14 @@ rosterInput.addEventListener('change', () => {
   rosterInput.value = '';
   if (file) checkPaste(file);
 });
-pasteApplyBtn.addEventListener('click', applyPaste);
+rosterApplyBtn.addEventListener('click', applyPaste);
+// 명단 넣기 창이 닫히면(바깥에서 닫아도) 결과 팝업이 홀로 남지 않게 함께 닫는다.
+pasteDialog.addEventListener('close', () => rosterResultDialog.close());
+// 크롬은 사용자 입력 없이 이어서 연 모달 창들을 한 묶음으로 보고 Esc 한 번에 모두 닫는다. 팝업의 Esc는 팝업만 닫도록 직접 처리한다.
+rosterResultDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  rosterResultDialog.close();
+});
 
 document.getElementById('open-devices').addEventListener('click', () => openDialog(devicesDialog, drawDevices));
 document.getElementById('pair-start').addEventListener('click', () => act('/api/devices/pair', {}));

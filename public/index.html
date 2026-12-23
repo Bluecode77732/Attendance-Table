@@ -105,8 +105,17 @@
     </div>
     <div id="paste-preview" class="preview" aria-live="polite"></div>
     <div class="dialog-foot">
-      <button id="paste-apply" class="btn" type="button" disabled>적용하기</button>
       <button class="btn" type="button" data-close>닫기</button>
+    </div>
+  </dialog>
+
+  <!-- 명단 파일을 고르면 저절로 열리는 결과 팝업(2026-12-24, R7). 읽은 표와 경고, 번호 고르기가 여기 있고 "적용하기"도 여기서 누릅니다 -->
+  <dialog id="roster-result-dialog" aria-labelledby="roster-result-title">
+    <p id="roster-result-title" class="dialog-title">명단 파일 결과</p>
+    <div id="roster-result" class="preview result-body" aria-live="polite"></div>
+    <div class="dialog-foot">
+      <button id="roster-apply" class="btn" type="button" disabled>적용하기</button>
+      <button class="btn" type="button" data-close autofocus>닫기</button>
     </div>
   </dialog>
 
