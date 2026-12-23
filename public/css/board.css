@@ -320,20 +320,10 @@ dialog.big-notice::backdrop { background: rgba(20, 20, 20, 0.4); }
 .checks { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; }
 .visit-row { display: flex; align-items: center; gap: 0.5rem; margin: 0.4rem 0; }
 .error { min-height: 1.4em; margin: 0.4rem 0 0; color: var(--danger); font-weight: 700; word-break: keep-all; }
-.paste-box {
-  width: 100%;
-  height: 9rem;
-  padding: 0.5rem;
-  border: 1px solid var(--line);
-  border-radius: 0.4rem;
-  font: inherit;
-  font-size: 0.85rem;
-  resize: none;
-}
 .preview { max-height: 14rem; overflow: auto; font-size: 0.85rem; }
 .preview h3 { margin: 0.6rem 0 0.2rem; font-size: 0.95rem; }
 .preview p { margin: 0.1rem 0; }
-/* 명단 붙여넣기 창의 학원 명부 자리(ACADEMY-REGISTER 결정 20). 끌어다 놓는 자리는 점선 상자이고, 파일을 끌어 올리면 색이 바뀝니다 */
+/* 명단 넣기 창의 학원 명부 자리(ACADEMY-REGISTER 결정 20)와 명단 파일 자리(2026-12-23 요청 4). 끌어다 놓는 자리는 점선 상자이고, 파일을 끌어 올리면 색이 바뀝니다 */
 .section-title { margin: 0.8rem 0 0.2rem; font-weight: 800; }
 .register { padding-bottom: 0.6rem; border-bottom: 1px solid #eee; }
 .drop {

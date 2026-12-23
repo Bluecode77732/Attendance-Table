@@ -258,7 +258,7 @@ function sheetRows(xml) {
 
 // 목적: 이름과 내용 목록을 압축하지 않은(방식 0) zip으로 묶습니다.
 // 이유: 가짜 명부를 서버의 zip 코드(lib/zip.ts)와 다른 코드로 만들어야, 엔진이 다른 프로그램이 만든 zip도 읽고 그대로 옮기는지 시험할 수 있습니다.
-// 방법: 항목마다 로컬 헤더, 이름, 내용을 잇고 끝에 중앙 디렉터리와 끝 레코드를 붙입니다. 세 번째 값이 { descriptor: true }인 항목은 CRC와 크기를 로컬 헤더 대신 내용 뒤의 데이터 설명자에 둡니다(일부 프로그램이 이렇게 씁니다).
+// 방법: 항목마다 로컬 헤더, 이름, 내용을 잇고 끝에 중앙 디렉터리와 끝 레코드를 붙입니다. 세 번째 값이 { descriptor: true }인 항목은 CRC와 크기를 로컬 헤더 대신 내용 뒤의 데이터 설명자에 둡니다(일부 프로그램이 이렇게 씁니다). { deflate: true }인 항목은 엑셀처럼 deflate(방식 8)로 압축합니다(현황판의 명단 파일 읽기 시험용).
 function storedZip(files) {
   const zlib = require('node:zlib');
   const parts = [];
@@ -266,17 +266,21 @@ function storedZip(files) {
   let offset = 0;
   for (const [name, content, options = {}] of files) {
     const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+    const stored = options.deflate ? zlib.deflateRawSync(data) : data;
+    const method = options.deflate ? 8 : 0;
+    const version = options.deflate ? 20 : 10;
     const nameBytes = Buffer.from(name, 'utf8');
     const crc = zlib.crc32(data);
     const flags = options.descriptor ? 0x8 : 0;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(10, 4);
+    local.writeUInt16LE(version, 4);
     local.writeUInt16LE(flags, 6);
+    local.writeUInt16LE(method, 8);
     local.writeUInt16LE(33, 12); // 1980-01-01
     if (!options.descriptor) {
       local.writeUInt32LE(crc, 14);
-      local.writeUInt32LE(data.length, 18);
+      local.writeUInt32LE(stored.length, 18);
       local.writeUInt32LE(data.length, 22);
     }
     local.writeUInt16LE(nameBytes.length, 26);
@@ -284,23 +288,24 @@ function storedZip(files) {
     if (options.descriptor) {
       descriptor.writeUInt32LE(0x08074b50, 0);
       descriptor.writeUInt32LE(crc, 4);
-      descriptor.writeUInt32LE(data.length, 8);
+      descriptor.writeUInt32LE(stored.length, 8);
       descriptor.writeUInt32LE(data.length, 12);
     }
     const entry = Buffer.alloc(46);
     entry.writeUInt32LE(0x02014b50, 0);
-    entry.writeUInt16LE(10, 4);
-    entry.writeUInt16LE(10, 6);
+    entry.writeUInt16LE(version, 4);
+    entry.writeUInt16LE(version, 6);
     entry.writeUInt16LE(flags, 8);
+    entry.writeUInt16LE(method, 10);
     entry.writeUInt16LE(33, 14);
     entry.writeUInt32LE(crc, 16);
-    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(stored.length, 20);
     entry.writeUInt32LE(data.length, 24);
     entry.writeUInt16LE(nameBytes.length, 28);
     entry.writeUInt32LE(offset, 42);
-    parts.push(local, nameBytes, data, descriptor);
+    parts.push(local, nameBytes, stored, descriptor);
     central.push(entry, nameBytes);
-    offset += 30 + nameBytes.length + data.length + descriptor.length;
+    offset += 30 + nameBytes.length + stored.length + descriptor.length;
   }
   const centralBytes = Buffer.concat(central);
   const end = Buffer.alloc(22);

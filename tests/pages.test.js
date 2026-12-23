@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4, pairDevice, readXlsx, sheetRows, registerFixture, FIXTURE_DATE } = require('./helpers');
+const { startServer, clients, removeDir, makeTempDir, fakeRoster, groupByLast4, pairDevice, readXlsx, sheetRows, registerFixture, storedZip, FIXTURE_DATE } = require('./helpers');
 
 const BROWSERS = [
   process.env.CHROME_PATH,
@@ -110,6 +110,40 @@ async function openTab(cdpPort, url, { width, height, mobile }, errors) {
   return { evaluate, go, send, close: () => ws.close() };
 }
 
+// 목적: 현황판의 명단 넣기 창을 열고 명단 파일 자리에 파일 하나를 놓은 뒤 미리보기 글을 읽습니다.
+// 이유: 명단은 붙여넣기 칸 대신 파일로 받습니다(2026-12-23 요청 4). 여러 시험이 같은 순서를 씁니다.
+// 방법: 바이트를 base64로 넘겨 페이지 안에서 File을 만들고, DataTransfer에 담아 #roster-drop에 drop 이벤트로 보냅니다. 글자는 UTF-8로 보냅니다. 읽고 미리보기를 받을 때까지 기다립니다.
+async function attachRoster(tab, name, content) {
+  const b64 = Buffer.from(content).toString('base64');
+  await tab.evaluate(`{
+    document.getElementById('open-paste').click();
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob('${b64}'), (c) => c.charCodeAt(0))], ${JSON.stringify(name)}));
+    document.getElementById('roster-drop').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }`);
+  await wait(700);
+  return tab.evaluate(`document.getElementById('paste-preview').textContent`);
+}
+
+// 목적: 가짜 명단 엑셀 파일(.xlsx)을 만듭니다.
+// 이유: 현황판이 엑셀이 쓰는 모양(deflate 압축, 공유 문자열, 읽는 법, 숫자 칸, 인라인 글자, 수식 결과 글자, 시트 순서와 다른 관계 id, 절대 경로 Target)을 읽는지 봐야 합니다.
+// 방법: sheets는 통합 문서 순서의 [시트 이름, 시트 XML의 <sheetData> 안쪽]입니다. 첫 시트를 일부러 rId2(절대 경로)로 두고, strings를 공유 문자열로 넣어 storedZip의 deflate로 묶습니다.
+function rosterXlsx(sheets, strings) {
+  const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const PKG = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const ids = sheets.map((_, i) => (i === 0 ? 2 : i === 1 ? 1 : i + 1));
+  const deflate = { deflate: true };
+  return storedZip([
+    ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>', deflate],
+    ['_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`, deflate],
+    ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets>${sheets.map(([name], i) => `<sheet name="${name}" sheetId="${i + 1}" r:id="rId${ids[i]}"/>`).join('')}</sheets></workbook>`, deflate],
+    ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="${PKG}">${sheets.map((_, i) => `<Relationship Id="rId${ids[i]}" Type="${REL}/worksheet" Target="${i === 0 ? '/xl/' : ''}worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId9" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`, deflate],
+    ['xl/sharedStrings.xml', `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="${MAIN}" count="${strings.length}" uniqueCount="${strings.length}">${strings.join('')}</sst>`, deflate],
+    ...sheets.map(([, data], i) => [`xl/worksheets/sheet${i + 1}.xml`, `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${MAIN}"><sheetData>${data}</sheetData></worksheet>`, deflate]),
+  ]);
+}
+
 describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
   let server;
   let api;
@@ -143,14 +177,10 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     }
   });
 
-  // 목적: 현황판의 붙여넣기 창에 글자를 넣고 미리보기 결과를 읽습니다.
-  // 이유: 붙여넣기 시험 여러 개가 같은 순서를 씁니다.
-  // 방법: 창을 열고 입력칸에 값을 넣은 뒤 input 이벤트와 미리보기 버튼을 누릅니다.
-  const paste = async (text) => {
-    await board.evaluate(`document.getElementById('open-paste').click(); document.getElementById('paste-box').value = ${JSON.stringify(text)}; document.getElementById('paste-box').dispatchEvent(new Event('input')); document.getElementById('paste-check').click()`);
-    await wait(600);
-    return board.evaluate(`document.getElementById('paste-preview').textContent`);
-  };
+  // 목적: 표 글자를 UTF-8 텍스트 파일로 명단 파일 자리에 놓고 미리보기 결과를 읽습니다.
+  // 이유: 명단 시험 여러 개가 같은 순서를 씁니다.
+  // 방법: attachRoster에 '명단.txt'로 넘깁니다.
+  const paste = (text) => attachRoster(board, '명단.txt', text);
 
   it('빈 명단에서도 학생 추가 칸을 그려요', async () => {
     assert.equal(await board.evaluate(`document.querySelectorAll('.cell.add').length`), 1);
@@ -261,10 +291,11 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     assert.equal(await board.evaluate(`document.querySelectorAll('.academy-input').length`), 0);
   });
 
-  it('학생 줄 없이 제목 줄만 붙여넣으면 무엇을 다시 할지 알려 줘요', async () => {
+  it('학생 줄 없이 제목 줄만 있는 파일이면 무엇을 확인할지 알려 줘요', async () => {
     const text = await paste('이름\t휴대폰\n');
-    assert.match(text, /이름을 찾지 못했습니다/);
-    assert.match(text, /Ctrl \+ A로 전체를 선택하고 Ctrl \+ C로 복사한 뒤, 다시 Ctrl \+ V로 붙여넣어 주세요/);
+    assert.match(text, /읽은 파일: 명단\.txt/);
+    assert.match(text, /명단 파일에서 학생 이름을 찾지 못했습니다/);
+    assert.match(text, /첫 줄에 '이름' 칸 제목이 있고, 그 아래 줄에 학생 이름이 있는지 확인해 주세요/);
     await board.evaluate(`document.getElementById('paste-dialog').close()`);
   });
 
@@ -272,7 +303,7 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     assert.equal(await board.evaluate(`getComputedStyle(document.querySelector('dialog .note')).wordBreak`), 'keep-all');
   });
 
-  it('엑셀 형식(CRLF, 줄 번호 칸)을 읽어 휴대폰 칸을 골라요', async () => {
+  it('엑셀에서 저장한 텍스트 형식(CRLF, 줄 번호 칸)을 읽어 휴대폰 칸을 골라요', async () => {
     const text = await paste('번호\t이름\t학교\t학년\t휴대폰 번호\t반\r\n1\t사아자\t가학교\t3\t010-5555-6666\t3시 타임\r\n2\t차카타\t가학교\t4\t01077778888\t7시 타임\r\n');
     assert.match(text, /가져올 칸: 이름, 번호, 반/);
     assert.match(text, /추가할 학생 2명/);
@@ -291,6 +322,97 @@ describe('화면', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' },
     assert.match(quoted, /추가할 학생 1명/);
     assert.match(quoted, /하나 둘/);
     assert.doesNotMatch(quoted, /"/);
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+  });
+
+  it('엑셀 파일(.xlsx)은 첫 시트를 읽고, 숫자로 저장된 번호에 맨 앞 0을 붙이며, 줄 번호는 엑셀의 행 번호예요', async () => {
+    const strings = [
+      '<si><t>이름</t></si>',
+      '<si><t xml:space="preserve"> 휴대폰 </t></si>',
+      '<si><t>반</t></si>',
+      '<si><t>누리</t><rPh sb="0" eb="2"><t>ヌリ</t></rPh></si>',
+      '<si><r><t>3시</t></r><r><rPr><b/></rPr><t xml:space="preserve"> 타임</t></r></si>',
+      '<si><t>다른시트</t></si>',
+      '<si><t>가나다라마바사아자차카타파</t></si>',
+    ];
+    const roster = [
+      '<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2" t="s"><v>1</v></c><c r="C2" t="s"><v>2</v></c></row>',
+      '<row r="3"><c r="A3" t="s"><v>3</v></c><c r="B3"><v>1012340001</v></c><c r="C3" t="s"><v>4</v></c></row>',
+      '<row r="4"><c r="A4" t="inlineStr"><is><t>보람</t></is></c><c r="B4" t="str"><f>"010-1234-0002"</f><v>010-1234-0002</v></c></row>',
+      '<row r="5"><c r="A5" s="1"/></row>',
+      '<row r="6"><c r="A6" t="s"><v>6</v></c><c r="C6" t="s"><v>4</v></c></row>',
+    ].join('');
+    const file = rosterXlsx([['명단', roster], ['다른', '<row r="1"><c r="A1" t="s"><v>5</v></c></row>']], strings);
+    const text = await attachRoster(board, '명단.xlsx', file);
+    assert.match(text, /읽은 파일: 명단\.xlsx/);
+    assert.match(text, /가져올 칸: 이름, 번호, 반/);
+    assert.match(text, /추가할 학생 2명/);
+    assert.doesNotMatch(text, /ヌリ|다른시트/, '읽는 법과 다른 시트는 읽지 않아요');
+    assert.match(text, /읽지 못한 줄 1개/);
+    assert.match(text, /6번째 줄:/, '엑셀의 행 번호로 알려 줘요');
+    assert.deepEqual(await board.evaluate('pastedRows'), [
+      ['누리', '01012340001', '3시 타임'],
+      ['보람', '010-1234-0002', ''],
+      ['가나다라마바사아자차카타파', '', '3시 타임'],
+    ]);
+    assert.equal(await board.evaluate(`document.getElementById('paste-apply').disabled`), false);
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+  });
+
+  it('텍스트 파일은 UTF-16(엑셀의 유니코드 텍스트), euc-kr, 쉼표로 나눈 것도 읽어요', async () => {
+    const tsv = '이름\t휴대폰\t반\r\n누리\t01012340009\t3시 타임\r\n';
+    await attachRoster(board, '유니코드.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(tsv, 'utf16le')]));
+    assert.deepEqual(await board.evaluate('pastedRows'), [['누리', '01012340009', '3시 타임']]);
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+    // 위 tsv를 Windows의 949 코드 페이지(euc-kr)로 바꾼 바이트입니다
+    await attachRoster(board, '한글.txt', Buffer.from('c0ccb8a709c8deb4ebc6f909b9dd0d0ab4a9b8ae0930313031323334303030390933bdc320c5b8c0d30d0a', 'hex'));
+    assert.deepEqual(await board.evaluate('pastedRows'), [['누리', '01012340009', '3시 타임']]);
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+    await attachRoster(board, '쉼표.txt', `${String.fromCodePoint(0xfeff)}이름,휴대폰,반\n누리,01012340009,"3시 타임, 7시 타임"\n`);
+    assert.deepEqual(await board.evaluate('pastedRows'), [['누리', '01012340009', '3시 타임, 7시 타임']]);
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+  });
+
+  it('"파일 고르기"는 브라우저의 파일 창을 열고, 고른 파일을 읽어요', async () => {
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    const opens = await board.evaluate(`{ const input = document.getElementById('roster-input'); let opened = false; input.click = () => { opened = true; }; document.getElementById('roster-pick').click(); delete input.click; [opened, input.accept]; }`);
+    assert.deepEqual(opens, [true, '.xlsx,.txt']);
+    const dir = makeTempDir();
+    try {
+      const file = path.join(dir, '고른 명단.txt');
+      fs.writeFileSync(file, '이름\t휴대폰\n누리\t010-1234-0009\n');
+      const { result } = await board.send('Runtime.evaluate', { expression: `document.getElementById('roster-input')` });
+      await board.send('DOM.enable');
+      await board.send('DOM.getDocument');
+      await board.send('DOM.setFileInputFiles', { files: [file], objectId: result.result.objectId });
+      await wait(700);
+      const text = await board.evaluate(`document.getElementById('paste-preview').textContent`);
+      assert.match(text, /읽은 파일: 고른 명단\.txt/);
+      assert.match(text, /추가할 학생 1명/);
+      assert.equal(await board.evaluate(`document.getElementById('roster-input').value`), '', '같은 파일을 다시 골라도 읽게 비워 둬요');
+    } finally {
+      removeDir(dir);
+    }
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+  });
+
+  it('명단 파일 자리에 놓은 파일은 브라우저가 열지 않고, 엑셀·텍스트가 아니거나 읽을 수 없는 파일은 안내만 해요', async () => {
+    assert.deepEqual(await board.evaluate(`[document.getElementById('open-paste').textContent, document.getElementById('paste-title').textContent]`), ['명단 넣기', '명단 넣기'], '붙여넣을 칸이 없어 이름도 "명단 넣기"예요(2026-12-23)');
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    const prevented = await board.evaluate(`{
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], '명단.xls'));
+      const ev = new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true });
+      document.getElementById('roster-drop').dispatchEvent(ev);
+      ev.defaultPrevented;
+    }`);
+    assert.equal(prevented, true);
+    await wait(300);
+    assert.match(await board.evaluate(`document.getElementById('paste-preview').textContent`), /엑셀 파일\(\.xlsx\)이나 텍스트 파일\(\.txt\)만 첨부할 수 있습니다/);
+    assert.equal(await board.evaluate(`location.pathname`), '/');
+    const broken = await attachRoster(board, '깨진 명단.xlsx', 'not a zip file');
+    assert.match(broken, /엑셀 파일을 읽을 수 없습니다\. 암호가 걸려 있으면 풀고/);
+    assert.equal(await board.evaluate(`document.getElementById('paste-apply').disabled`), true);
     await board.evaluate(`document.getElementById('paste-dialog').close()`);
   });
 
@@ -779,11 +901,9 @@ describe('화면 — 60명', { skip: BROWSER ? false : 'Chrome이나 Edge가 없
     next: !document.getElementById('next').disabled,
   })`);
 
-  it(`구글 시트 형식으로 ${COUNT}명을 붙여넣어요`, async () => {
+  it(`${COUNT}명 명단 파일을 첨부해요`, async () => {
     const tsv = `이름\t휴대폰\t반\n${rows.map((r) => r.join('\t')).join('\n')}\n`;
-    await board.evaluate(`document.getElementById('open-paste').click(); document.getElementById('paste-box').value = ${JSON.stringify(tsv)}; document.getElementById('paste-box').dispatchEvent(new Event('input')); document.getElementById('paste-check').click()`);
-    await wait(600);
-    const text = await board.evaluate(`document.getElementById('paste-preview').textContent`);
+    const text = await attachRoster(board, '명단.txt', tsv);
     assert.match(text, new RegExp(`추가할 학생 ${COUNT}명`));
     assert.doesNotMatch(text, /읽지 못한/);
     await board.evaluate(`document.getElementById('paste-apply').click()`);
@@ -988,23 +1108,19 @@ describe('화면 — 60명', { skip: BROWSER ? false : 'Chrome이나 Edge가 없
     }
   });
 
-  it('다시 붙여넣으면 바꿀 학생과 시트에 없는 학생을 보여 주고, 적용하면 오른쪽 아래 팝업이 쌓였다가 15초 뒤 사라져요', async () => {
+  it('명단 파일을 다시 첨부하면 바꿀 학생과 파일에 없는 학생을 보여 주고, 적용하면 오른쪽 아래 팝업이 쌓였다가 15초 뒤 사라져요', async () => {
     const enrolled = (await api.teacher('/api/state')).json.students.filter((s) => !s.left);
     const [a, b] = enrolled;
     const missing = enrolled.length - 2;
     const sheet = (cls) => `이름\t반\n${a.name}\t${cls}\n${b.name}\t\n`;
-    const pasteSheet = async (text) => {
-      await board.evaluate(`document.getElementById('open-paste').click(); document.getElementById('paste-box').value = ${JSON.stringify(text)}; document.getElementById('paste-box').dispatchEvent(new Event('input')); document.getElementById('paste-check').click()`);
-      await wait(600);
-      return board.evaluate(`document.getElementById('paste-preview').textContent`);
-    };
+    const pasteSheet = (text) => attachRoster(board, '명단.txt', text);
     const notices = () => board.evaluate(`[...document.querySelectorAll('#notices .notice')].map((n) => { const r = n.getBoundingClientRect(); return { text: n.querySelector('p').textContent, top: r.top, bottom: r.bottom, right: r.right, width: r.width }; })`);
 
     const text = await pasteSheet(sheet('9시 타임'));
     assert.ok(text.includes('번호나 반을 바꿀 학생 1명'), text);
     assert.ok(text.includes(`${a.name}(반)`));
     assert.ok(text.includes('바뀌는 것이 없는 학생 1명'));
-    assert.ok(text.includes(`시트에 없는 학생 ${missing}명`));
+    assert.ok(text.includes(`명단 파일에 없는 학생 ${missing}명`));
     assert.equal(await board.evaluate(`document.getElementById('paste-apply').textContent`), '적용하기');
     assert.equal(await board.evaluate(`document.getElementById('paste-apply').disabled`), false);
     await board.evaluate(`document.getElementById('paste-apply').click()`);
@@ -1017,7 +1133,7 @@ describe('화면 — 60명', { skip: BROWSER ? false : 'Chrome이나 Edge가 없
     assert.deepEqual(state.students.find((s) => s.id === b.id).classIds, b.classIds, '반 칸이 비면 그대로예요');
     let shown = await notices();
     assert.equal(shown.length, 1);
-    assert.equal(shown[0].text, `시트에 없는 학생이 ${missing}명 있어요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.`);
+    assert.equal(shown[0].text, `명단 파일에 없는 학생이 ${missing}명 있어요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.`);
     const view = await board.evaluate(`({ w: innerWidth, h: innerHeight })`);
     assert.ok(view.w - shown[0].right < 40 && view.h - shown[0].bottom < 40, '오른쪽 맨 아래에 떠요');
 
@@ -1092,7 +1208,7 @@ describe('화면 — 학원 명부', { skip: BROWSER ? false : 'Chrome이나 Edg
   it('현황판을 열면 시각이 다른 칸, 줄을 정할 수 없는 학생, 새 학생, 줄 없는 학생을 알려요', async () => {
     const shown = await notices();
     assert.deepEqual(shown.map((n) => n.text), [
-      "기록 화면과 학원 명부의 시각이 다른 칸이 1개 있어요(가온 12월 14일). '명단 붙여넣기'의 학원 명부에서 맞는 시각을 골라 주세요.",
+      "기록 화면과 학원 명부의 시각이 다른 칸이 1개 있어요(가온 12월 14일). '명단 넣기'의 학원 명부에서 맞는 시각을 골라 주세요.",
       '학원 명부에서 학생 줄을 정할 수 없는 학생이 1명 있어요(나래). 같은 부에 같은 이름이 있으면 이름 뒤에 (초3)처럼 학년을 붙이고, 이미 붙였다면 학년 칸과 맞게 고쳐 주세요. 그동안 이 학생의 시각은 명부에 쓰지 않아요.',
       '명부에 새 학생 1명이 확인되었습니다. 추가할까요?',
       '명부에 줄이 없는 학생이 2명 있어요. 부와 학년을 골라 주세요.',
@@ -1102,7 +1218,7 @@ describe('화면 — 학원 명부', { skip: BROWSER ? false : 'Chrome이나 Edg
     assert.equal((await notices()).length, 4, '폴링마다 같은 알림을 다시 띄우지 않아요');
   });
 
-  it('"시각 고르기"는 명단 붙여넣기 창의 학원 명부 자리를 열고, "명부 시각으로"는 기록을 명부 칸으로 고쳐요', async () => {
+  it('"시각 고르기"는 명단 넣기 창의 학원 명부 자리를 열고, "명부 시각으로"는 기록을 명부 칸으로 고쳐요', async () => {
     await board.evaluate(`[...document.querySelectorAll('#notices .notice button')].find((b) => b.textContent === '시각 고르기').click()`);
     assert.equal(await board.evaluate(`document.getElementById('paste-dialog').open`), true);
     const text = await status();
@@ -1164,7 +1280,7 @@ describe('화면 — 학원 명부', { skip: BROWSER ? false : 'Chrome이나 Edg
     let shown = await notices();
     assert.ok(shown.some((n) => /^학원 명부 파일을 찾을 수 없거나 바꿀 수 없어요\(\d{2}:\d{2}부터\)\. /.test(n.text)), JSON.stringify(shown.map((n) => n.text)));
     await board.evaluate(`document.getElementById('open-paste').click()`);
-    assert.match(await status(), /학원 명부 파일을 찾을 수 없거나/, '명단 붙여넣기 창에도 보여요');
+    assert.match(await status(), /학원 명부 파일을 찾을 수 없거나/, '명단 넣기 창에도 보여요');
     await board.evaluate(`document.querySelector('#paste-dialog [data-close]').click()`);
     await closeNotices();
     fs.renameSync(`${register}.moved`, register);

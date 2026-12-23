@@ -23,7 +23,7 @@
           <p id="summary" class="summary"></p>
           <select id="class-filter" class="select" aria-label="반 선택"></select>
           <div class="tools push">
-            <button id="open-paste" class="btn" type="button">명단 붙여넣기</button>
+            <button id="open-paste" class="btn" type="button">명단 넣기</button>
             <button id="open-classes" class="btn" type="button">반 관리</button>
             <button id="open-left" class="btn" type="button">퇴원생</button>
             <button id="open-devices" class="btn" type="button">출석 기기</button>
@@ -84,7 +84,7 @@
   </dialog>
 
   <dialog id="paste-dialog" aria-labelledby="paste-title">
-    <p id="paste-title" class="dialog-title">명단 붙여넣기</p>
+    <p id="paste-title" class="dialog-title">명단 넣기</p>
     <section class="register" aria-labelledby="register-title">
       <p id="register-title" class="section-title">학원 명부</p>
       <p class="note">학원 명부 파일을 첨부해 주세요. 첨부해 주신 파일을 기준으로 출결을 관리해서 파일에 저장해요.</p>
@@ -95,11 +95,14 @@
       <div id="register-status" class="register-status" aria-live="polite"></div>
     </section>
     <p class="section-title">명단</p>
-    <p class="note">구글 스프레드시트나 엑셀에서 Ctrl + A로 전체를 선택하고 Ctrl + C로 복사한 뒤, 아래 칸에 Ctrl + V로 붙여넣어 주세요. '이름' 칸은 꼭 있어야 하고, '번호'나 '휴대폰', '반'이나 '타임' 칸이 있으면 같이 가져와요. 다른 칸은 무시해요. 이미 있는 학생은 채워진 칸으로 번호와 반을 바꾸고, 빈칸은 그대로 둬요.</p>
-    <textarea id="paste-box" class="paste-box" aria-label="붙여넣을 명단"></textarea>
-    <div id="paste-preview" class="preview"></div>
+    <p class="note">학생 명단이 든 엑셀 파일(.xlsx)이나 텍스트 파일(.txt)을 첨부해 주세요. 엑셀 파일은 첫 번째 시트를 읽어요. '이름' 칸은 꼭 있어야 하고, '번호'나 '휴대폰', '반'이나 '타임' 칸이 있으면 같이 가져와요. 다른 칸은 무시해요. 이미 있는 학생은 채워진 칸으로 번호와 반을 바꾸고, 빈칸은 그대로 둬요.</p>
+    <div id="roster-drop" class="drop">
+      <span>명단 파일을 여기에 끌어다 놓거나</span>
+      <button id="roster-pick" class="btn" type="button">파일 고르기</button>
+      <input id="roster-input" type="file" accept=".xlsx,.txt" hidden>
+    </div>
+    <div id="paste-preview" class="preview" aria-live="polite"></div>
     <div class="dialog-foot">
-      <button id="paste-check" class="btn" type="button">미리보기</button>
       <button id="paste-apply" class="btn" type="button" disabled>적용하기</button>
       <button class="btn" type="button" data-close>닫기</button>
     </div>

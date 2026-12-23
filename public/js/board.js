@@ -1,4 +1,4 @@
-// 목적: 교사용 TV 현황판의 동작입니다. 칸, 반 선택, 정보·반 관리·퇴원생·붙여넣기·출석 기기 창을 그립니다.
+// 목적: 교사용 TV 현황판의 동작입니다. 칸, 반 선택, 정보·반 관리·퇴원생·명단 넣기·출석 기기 창을 그립니다.
 // 사용처: public/index.html이 common.js 다음에 부릅니다.
 // 근거: HTML 안 스크립트를 막는 보안 정책(CSP)을 켜려고 index.html에서 옮겼습니다(DEC-14).
 
@@ -7,6 +7,8 @@ const NAME_MAX = 12;
 const ACADEMY_NAME_MAX = 15;
 const POLL_MS = 2000;
 const PASTE_BYTES_MAX = 63_000; // 서버의 요청 크기 한도(64KB) 안에 들어가게 미리 막습니다
+const ROSTER_FILE_MAX = 5_000_000; // 명단 파일 크기 한도. 500명 명단 파일은 이보다 훨씬 작습니다
+const XLSX_UNREADABLE = '엑셀 파일을 읽을 수 없습니다. 암호가 걸려 있으면 풀고, 엑셀에서 열리는지 확인해 주세요.';
 const NOTICE_MS = 15_000; // 오른쪽 아래 알림 팝업은 쌓였든 혼자든 15초 뒤 사라집니다(2026-12-16 개발자 답)
 const NOTICE_FADE_MS = 700; // 알림 팝업이 서서히 뜨고 사라지는 시간. board.css의 .notice 0.7s와 같아야 합니다(2026-12-18 개발자 요청)
 const MAX_VISITS = 10; // 서버의 하루 방문 한도(MAX_VISITS_PER_DAY)와 같습니다
@@ -16,7 +18,7 @@ const NOTICE_NAMES_MAX = 3; // 알림 팝업에 이름을 이만큼까지 적고
 // 학원 명부 전체를 쓰지 못한 이유별 안내(2026-12-18 질문 1). since는 처음 실패한 시각입니다
 const REGISTER_FAILURE = {
   locked: (since) => `학원 명부가 엑셀에 열려 있어 기록을 쓰지 못했어요(${since}부터). 명부를 저장하고 닫아 주세요. 닫으면 앱이 1분 안에 명부를 다시 쓸 수 있어요.`,
-  missing: (since) => `학원 명부 파일을 찾을 수 없거나 바꿀 수 없어요(${since}부터). 파일을 옮겼거나 이름을 바꿨다면 '명단 붙여넣기'에서 다시 첨부해 주세요.`,
+  missing: (since) => `학원 명부 파일을 찾을 수 없거나 바꿀 수 없어요(${since}부터). 파일을 옮겼거나 이름을 바꿨다면 '명단 넣기'에서 다시 첨부해 주세요.`,
   damaged: (since) => `학원 명부 파일을 열 수 없어요(${since}부터). 엑셀에서 열리는지 확인하고, 암호를 걸었다면 풀어 주세요.`,
   layout: (since) => `학원 명부에서 날짜 일지 양식을 찾지 못했어요(${since}부터). 날짜 줄과 그 아래 '등하원 시간' 제목 줄이 그대로 있는지 확인해 주세요.`,
   unsupported: (since) => `학원 명부 일지에 출석부가 다루지 못하는 내용(수식, 그림, 조건부 서식 등)이 있어요(${since}부터). 그 내용을 지우거나 다른 시트로 옮겨 주세요.`,
@@ -59,7 +61,8 @@ const classNewInput = document.getElementById('class-new');
 const leftDialog = document.getElementById('left-dialog');
 const leftListEl = document.getElementById('left-list');
 const pasteDialog = document.getElementById('paste-dialog');
-const pasteBox = document.getElementById('paste-box');
+const rosterDrop = document.getElementById('roster-drop');
+const rosterInput = document.getElementById('roster-input');
 const pastePreview = document.getElementById('paste-preview');
 const pasteApplyBtn = document.getElementById('paste-apply');
 const devicesDialog = document.getElementById('devices-dialog');
@@ -96,6 +99,7 @@ let slide = '';
 let drawnQrUrl;
 let drawnDeviceIds = null;
 let pastedRows = null;
+let rosterReads = 0; // 명단 파일을 읽기 시작한 횟수. 앞서 고른 파일의 결과가 늦게 와서 새 파일의 미리보기를 덮지 않게 합니다
 let polling = false;
 let toastTimer = null;
 let toastKind = '';
@@ -832,10 +836,10 @@ function drawLeftList() {
   }
 }
 
-// 목적: 복사한 표 글자를 줄과 칸으로 나눕니다.
-// 이유: 엑셀과 구글 스프레드시트는 칸 안에 줄바꿈이나 따옴표가 있으면 그 칸을 따옴표로 감쌉니다. 줄바꿈으로만 나누면 한 칸이 두 학생으로 쪼개집니다.
-// 방법: 글자를 차례로 읽습니다. 따옴표로 시작한 칸은 닫는 따옴표까지 한 칸이고, 안의 "" 는 " 하나입니다. 칸 안의 줄바꿈은 공백으로 바꿉니다.
-function parseTsv(text) {
+// 목적: 표 글자(명단 텍스트 파일)를 줄과 칸으로 나눕니다.
+// 이유: 엑셀은 칸 안에 줄바꿈이나 따옴표가 있으면 그 칸을 따옴표로 감쌉니다. 줄바꿈으로만 나누면 한 칸이 두 학생으로 쪼개집니다. 텍스트 파일은 탭 대신 쉼표로 칸을 나눈 것도 있습니다.
+// 방법: 글자를 차례로 읽습니다. 칸은 sep(기본 탭)으로 나눕니다. 따옴표로 시작한 칸은 닫는 따옴표까지 한 칸이고, 안의 "" 는 " 하나입니다. 칸 안의 줄바꿈은 공백으로 바꿉니다.
+function parseTsv(text, sep = '\t') {
   const rows = [];
   let row = [];
   let cell = '';
@@ -853,7 +857,7 @@ function parseTsv(text) {
       }
     } else if (ch === '"' && cell === '') {
       quoted = true;
-    } else if (ch === '\t') {
+    } else if (ch === sep) {
       row.push(cell.trim());
       cell = '';
     } else if (ch === '\n' || ch === '\r') {
@@ -873,17 +877,17 @@ function parseTsv(text) {
   return rows;
 }
 
-// 목적: 붙여넣은 표 글자를 [이름, 번호, 반] 행으로 바꿉니다.
-// 이유: 학원 명단에는 학교·학년 같은 다른 칸도 있고(DEC-12), '번호'라는 이름의 칸이 휴대폰이 아니라 줄 번호일 때도 있습니다.
-// 방법: 첫 줄에서 '이름' 칸을 찾으면 제목 줄로 봅니다. 번호 칸은 휴대폰·전화·연락처가 들어간 제목을 먼저 보고, 그중 값이 휴대폰번호처럼 보이는 칸을 고릅니다. 제목 줄이 없으면 첫 칸을 이름으로 봅니다. 이름이 빈 줄은 건너뜁니다.
-function parsePaste(text) {
-  const lines = parseTsv(text);
-  const header = lines[0] ?? [];
+// 목적: 명단 파일에서 읽은 표(줄마다 칸 목록)를 [이름, 번호, 반] 행으로 바꿉니다.
+// 이유: 학원 명단에는 학교·학년 같은 다른 칸도 있고(DEC-12), '번호'라는 이름의 칸이 휴대폰이 아니라 줄 번호일 때도 있습니다. 엑셀은 숫자로 저장한 번호의 맨 앞 0을 지웁니다(01012345678 → 1012345678).
+// 방법: 맨 위의 빈 줄은 건너뛰고, 처음 값이 있는 줄에서 '이름' 칸을 찾으면 제목 줄로 봅니다. 번호 칸은 휴대폰·전화·연락처가 들어간 제목을 먼저 보고, 그중 값이 휴대폰번호처럼 보이는 칸을 고릅니다. 번호 칸 값이 0이 아닌 숫자로 시작하는 9~10자리 숫자뿐이면 앞에 0을 붙입니다. 우리나라 전화번호는 모두 0으로 시작합니다. 제목 줄이 없으면 첫 칸을 이름으로 봅니다. 이름이 빈 줄은 건너뜁니다. lines는 빈 자리가 있는 배열일 수 있고, 줄 번호는 배열의 자리(엑셀의 행 번호)를 따릅니다.
+function parsePaste(lines) {
+  const first = lines.findIndex((cells) => cells !== undefined && cells.some((c) => c !== ''));
+  const header = first === -1 ? [] : lines[first];
   const titles = header.map((cell) => cell.replace(/\s/g, ''));
   const nameCol = titles.findIndex((c) => c.includes('이름') || c.includes('성명'));
   const hasHeader = nameCol !== -1;
   const looksLikePhones = (col) => {
-    const values = lines.slice(1).map((cells) => (cells[col] ?? '').replace(/\D/g, '')).filter(Boolean);
+    const values = lines.slice(first + 1).map((cells) => (cells[col] ?? '').replace(/\D/g, '')).filter(Boolean);
     return values.length > 0 && values.filter((v) => v.length >= 9 && v.length <= 11).length * 2 >= values.length;
   };
   const phoneCandidates = [
@@ -892,42 +896,198 @@ function parsePaste(text) {
   ];
   const phoneCol = hasHeader ? (phoneCandidates.find(looksLikePhones) ?? -1) : -1;
   const classCol = hasHeader ? titles.findIndex((c) => /타임|수업/.test(c) || /반$/.test(c)) : -1;
+  const phoneOf = (cells) => {
+    const value = phoneCol === -1 ? '' : cells[phoneCol] ?? '';
+    return /^[1-9]\d{8,9}$/.test(value) ? `0${value}` : value;
+  };
   const rows = [];
   const lineNumbers = [];
   lines.forEach((cells, index) => {
-    if (hasHeader && index === 0) return;
+    if (index < first || (hasHeader && index === first)) return;
     const name = cells[hasHeader ? nameCol : 0] ?? '';
     if (name === '') return;
-    rows.push([name, phoneCol === -1 ? '' : cells[phoneCol] ?? '', classCol === -1 ? '' : cells[classCol] ?? '']);
+    rows.push([name, phoneOf(cells), classCol === -1 ? '' : cells[classCol] ?? '']);
     lineNumbers.push(index + 1);
   });
   return { rows, lineNumbers, hasHeader, phoneCol, classCol };
 }
 
-// 목적: 붙여넣은 명단을 서버에 보내 미리보기를 보여 줍니다. 아직 저장하지 않습니다.
-// 이유: 추가하거나 바꿀 학생과 건너뛸 행을 확인한 뒤에만 명단이 바뀌어야 합니다(DEC-12, 2026-12-14 "가"안).
-// 방법: parsePaste로 행을 만들고 크기를 확인한 뒤 /api/import/preview를 부릅니다. 결과를 추가·바꿈·그대로·퇴원생·시트에 없음·읽지 못함으로 나눠 그리고, 추가하거나 바꿀 학생이 있으면 "적용하기"를 켭니다.
-async function checkPaste() {
+// 목적: 첨부한 명단 파일(.xlsx, .txt)을 읽어 표(줄마다 칸 목록)로 돌려줍니다.
+// 이유: 원장이 명단을 붙여넣는 대신 파일로 첨부합니다(2026-12-23 요청 4). 파일 내용은 이 브라우저에서만 읽고, 서버에는 붙여넣기 때처럼 [이름, 번호, 반] 행만 보냅니다(2026-12-23 개발자 결정 (가)).
+// 방법: 크기와 이름 끝을 먼저 봅니다. .xlsx는 readXlsxRows로 첫 시트를 읽고, 실패하면 까닭(오류 이름)만 콘솔에 남기고 XLSX_UNREADABLE을 던집니다. .txt는 decodeText로 글자로 바꾼 뒤, 탭이 있거나 쉼표가 없으면 탭으로, 아니면 쉼표로 칸을 나눕니다. 안내 글은 Error의 message로 던집니다.
+async function readRosterFile(file) {
+  const isXlsx = /\.xlsx$/i.test(file.name);
+  if (!isXlsx && !/\.txt$/i.test(file.name)) throw new Error('엑셀 파일(.xlsx)이나 텍스트 파일(.txt)만 첨부할 수 있습니다.');
+  if (file.size > ROSTER_FILE_MAX) throw new Error('파일이 너무 큽니다. 학생 명단만 담긴 파일을 첨부해 주세요.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!isXlsx) {
+    const text = decodeText(bytes);
+    return parseTsv(text, text.includes('\t') || !text.includes(',') ? '\t' : ',');
+  }
+  try {
+    return await readXlsxRows(bytes);
+  } catch (e) {
+    console.warn('엑셀 명단 파일을 읽지 못했습니다.', e.name);
+    throw new Error(XLSX_UNREADABLE);
+  }
+}
+
+// 목적: 텍스트 파일의 바이트를 글자로 바꿉니다.
+// 이유: 메모장은 UTF-8로, 예전 메모장과 일부 프로그램은 한글 Windows 기본 인코딩(euc-kr)으로, 엑셀의 '유니코드 텍스트'는 UTF-16으로 저장합니다.
+// 방법: 맨 앞 BOM이 UTF-16이면 그대로 읽습니다. 아니면 UTF-8로 읽어 보고(BOM은 TextDecoder가 뺍니다), UTF-8이 아닌 바이트가 있어 실패하면 euc-kr로 읽습니다.
+function decodeText(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    // UTF-8이 아니면 한글 Windows의 기본 인코딩으로 저장한 파일입니다
+    return new TextDecoder('euc-kr').decode(bytes);
+  }
+}
+
+// 목적: 엑셀 파일(.xlsx)의 첫 시트를 표(줄마다 칸 목록)로 읽습니다.
+// 이유: 엑셀 읽기는 서버(lib/workbook.ts)에만 있었지만, 명단 파일은 서버로 보내지 않고 브라우저에서 읽습니다(2026-12-23 개발자 결정 (가)). 의존성은 더하지 않습니다(DEC-02).
+// 방법: zip 목록(zipEntries)에서 _rels/.rels → 통합 문서 → 그 관계 파일을 따라 통합 문서 순서의 첫 시트와 공유 문자열을 찾아 DOMParser로 읽습니다. 칸 값은 공유 문자열(t="s"), 인라인 글자, 수식 결과 글자(t="str"), 그 밖은 <v> 글자입니다. 읽는 법(<rPh>)은 빼고, _xHHHH_ 글자 코드는 그 글자로, 칸 안 줄바꿈은 공백으로 바꿉니다. 줄은 엑셀 행 번호 - 1 자리에 두고, 값이 없는 줄은 비워 둡니다(빈 자리가 있는 배열).
+async function readXlsxRows(bytes) {
+  const entries = zipEntries(bytes);
+  const part = async (name) => {
+    const doc = new DOMParser().parseFromString(await zipText(bytes, entries.get(name)), 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new Error(`${name}: XML`);
+    return doc;
+  };
+  const byTag = (node, tag) => [...node.getElementsByTagNameNS('*', tag)];
+  const relations = async (from) => {
+    const slash = from.lastIndexOf('/');
+    const dir = from.slice(0, slash + 1);
+    const rels = await part(`${dir}_rels/${from.slice(slash + 1)}.rels`);
+    return byTag(rels, 'Relationship').map((r) => ({
+      id: r.getAttribute('Id'),
+      type: r.getAttribute('Type') ?? '',
+      target: zipPath(dir, r.getAttribute('Target') ?? ''),
+    }));
+  };
+  const text = (node) => byTag(node, 't').filter((t) => t.parentNode.localName !== 'rPh').map((t) => t.textContent).join('');
+  const clean = (value) => value.replace(/_x([0-9A-Fa-f]{4})_/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/[\r\n]+/g, ' ').trim();
+  const main = (await relations('')).find((r) => r.type.endsWith('/officeDocument'));
+  if (!main) throw new Error('통합 문서 없음');
+  const workbook = await part(main.target);
+  const rels = await relations(main.target);
+  const sheetId = [...(byTag(workbook, 'sheet')[0]?.attributes ?? [])].find((a) => a.localName === 'id')?.value;
+  const sheetRel = rels.find((r) => r.id === sheetId && r.type.endsWith('/worksheet'));
+  if (!sheetRel) throw new Error('시트 없음');
+  const sstRel = rels.find((r) => r.type.endsWith('/sharedStrings'));
+  const strings = sstRel ? byTag(await part(sstRel.target), 'si').map(text) : [];
+  const lines = [];
+  let r = 0;
+  for (const row of byTag(await part(sheetRel.target), 'row')) {
+    r = Number(row.getAttribute('r') ?? r + 1);
+    const cells = [];
+    let col = 0;
+    for (const c of byTag(row, 'c')) {
+      const ref = /^([A-Z]+)\d+$/.exec(c.getAttribute('r') ?? '');
+      col = ref ? [...ref[1]].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) : col + 1;
+      const t = c.getAttribute('t');
+      const v = byTag(c, 'v')[0]?.textContent ?? '';
+      const value = t === 's' ? strings[Number(v)] ?? '' : t === 'inlineStr' ? text(c) : v;
+      while (cells.length < col - 1) cells.push('');
+      cells[col - 1] = clean(value);
+    }
+    if (!Number.isInteger(r) || r < 1) throw new Error('행 번호');
+    if (cells.some((cell) => cell !== '')) lines[r - 1] = cells;
+  }
+  return lines;
+}
+
+// 목적: zip(엑셀 파일)의 중앙 디렉터리를 읽어 항목 이름별 위치를 돌려줍니다.
+// 이유: 브라우저에는 zip 목록을 읽는 기능이 없습니다. 압축 풀기만 DecompressionStream이 합니다.
+// 방법: 파일 끝에서 끝 레코드(0x06054b50)를 찾고, 거기 적힌 위치부터 항목마다 플래그, 압축 방식, 압축한 크기, 로컬 헤더 위치, 이름을 읽습니다. 모양이 다르면 Error를 던집니다.
+function zipEntries(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = bytes.length - 22;
+  while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end -= 1;
+  if (end < 0) throw new Error('zip 끝 레코드 없음');
+  const count = view.getUint16(end + 10, true);
+  let p = view.getUint32(end + 16, true);
+  const names = new TextDecoder();
+  const entries = new Map();
+  for (let i = 0; i < count; i++) {
+    if (p + 46 > bytes.length || view.getUint32(p, true) !== 0x02014b50) throw new Error('zip 항목 아님');
+    const nameLength = view.getUint16(p + 28, true);
+    entries.set(names.decode(bytes.subarray(p + 46, p + 46 + nameLength)), {
+      flags: view.getUint16(p + 8, true),
+      method: view.getUint16(p + 10, true),
+      size: view.getUint32(p + 20, true),
+      local: view.getUint32(p + 42, true),
+    });
+    p += 46 + nameLength + view.getUint16(p + 30, true) + view.getUint16(p + 32, true);
+  }
+  return entries;
+}
+
+// 목적: zip 항목 하나를 풀어 UTF-8 글자로 돌려줍니다.
+// 이유: 엑셀 파일의 부분(XML)은 대개 deflate로 압축돼 있습니다.
+// 방법: 로컬 헤더 뒤의 내용을 잘라, 방식 8이면 DecompressionStream('deflate-raw')로 풀고 방식 0이면 그대로 씁니다. 항목이 없거나, 암호가 걸렸거나, 다른 방식이면 Error를 던집니다.
+async function zipText(bytes, entry) {
+  if (!entry || entry.flags & 1 || (entry.method !== 0 && entry.method !== 8)) throw new Error('zip 항목을 풀 수 없음');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (entry.local + 30 > bytes.length || view.getUint32(entry.local, true) !== 0x04034b50) throw new Error('zip 로컬 헤더 없음');
+  const start = entry.local + 30 + view.getUint16(entry.local + 26, true) + view.getUint16(entry.local + 28, true);
+  const raw = bytes.subarray(start, start + entry.size);
+  const data = entry.method === 8
+    ? await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()
+    : raw;
+  return new TextDecoder().decode(data);
+}
+
+// 목적: 관계 파일의 Target을 zip 안 경로로 바꿉니다.
+// 이유: Target은 관계 파일이 가리키는 부분의 폴더 기준 상대 경로(worksheets/sheet1.xml, ../x.xml)이거나 /로 시작하는 절대 경로입니다.
+// 방법: /로 시작하면 앞의 /만 떼고, 아니면 dir에 붙인 뒤 .과 ..을 풉니다.
+function zipPath(dir, target) {
+  if (target.startsWith('/')) return target.slice(1);
+  const parts = [];
+  for (const piece of `${dir}${target}`.split('/')) {
+    if (piece === '..') parts.pop();
+    else if (piece !== '.' && piece !== '') parts.push(piece);
+  }
+  return parts.join('/');
+}
+
+// 목적: 첨부한 명단 파일을 읽어 서버에 보내고 미리보기를 보여 줍니다. 아직 저장하지 않습니다.
+// 이유: 추가하거나 바꿀 학생과 건너뛸 행을 확인한 뒤에만 명단이 바뀌어야 합니다(DEC-12, 2026-12-14 "가"안). 붙여넣기 칸 대신 파일을 받습니다(2026-12-23 요청 4).
+// 방법: 읽은 파일 이름을 먼저 적고, readRosterFile과 parsePaste로 행을 만든 뒤 크기를 확인하고 /api/import/preview를 부릅니다. 그사이 다른 파일을 고르면(rosterReads가 바뀜) 이 결과는 버립니다. 결과를 추가·바꿈·그대로·퇴원생·명단 파일에 없음·읽지 못함으로 나눠 그리고, 추가하거나 바꿀 학생이 있으면 "적용하기"를 켭니다.
+async function checkPaste(file) {
+  const read = ++rosterReads;
   pasteApplyBtn.disabled = true;
   pastedRows = null;
   pastePreview.replaceChildren();
-  const parsed = parsePaste(pasteBox.value);
+  addPreviewLine(`읽은 파일: ${file.name}`);
+  let lines;
+  try {
+    lines = await readRosterFile(file);
+  } catch (e) {
+    if (read === rosterReads) addPreviewLine(e.message);
+    return;
+  }
+  if (read !== rosterReads) return;
+  const parsed = parsePaste(lines);
   if (parsed.rows.length === 0) {
-    addPreviewLine('붙여넣은 명단에서 이름을 찾지 못했습니다.');
-    addPreviewLine('스프레드시트에서 Ctrl + A로 전체를 선택하고 Ctrl + C로 복사한 뒤, 다시 Ctrl + V로 붙여넣어 주세요.');
+    addPreviewLine('명단 파일에서 학생 이름을 찾지 못했습니다.');
+    addPreviewLine("첫 줄에 '이름' 칸 제목이 있고, 그 아래 줄에 학생 이름이 있는지 확인해 주세요.");
     return;
   }
   if (new Blob([JSON.stringify({ rows: parsed.rows })]).size > PASTE_BYTES_MAX) {
-    addPreviewLine('한 번에 붙여넣기에는 너무 많습니다. 두세 번에 나눠서 붙여넣어 주세요.');
+    addPreviewLine('한 번에 넣기에는 학생이 너무 많습니다. 명단을 두세 개의 파일로 나눠 하나씩 첨부해 주세요.');
     return;
   }
   let data;
   try {
     data = await api('/api/import/preview', { rows: parsed.rows });
   } catch (e) {
-    addPreviewLine(e.message);
+    if (read === rosterReads) addPreviewLine(e.message);
     return;
   }
+  if (read !== rosterReads) return;
   const preview = data.preview;
   const columns = [parsed.hasHeader ? '이름' : '첫 칸(이름)'];
   if (parsed.phoneCol !== -1) columns.push('번호');
@@ -946,12 +1106,12 @@ async function checkPaste() {
   if (preview.left.length > 0) {
     addPreviewHeading(`퇴원생이라 바꾸지 않을 학생 ${preview.left.length}명`);
     addPreviewLine(preview.left.join(', '));
-    addPreviewLine('다시 다니면 위쪽 "퇴원생"에서 "복귀"를 누른 뒤 다시 붙여넣어 주세요.');
+    addPreviewLine('다시 다니면 위쪽 "퇴원생"에서 "복귀"를 누른 뒤 파일을 다시 첨부해 주세요.');
   }
   if (preview.missing.length > 0) {
-    addPreviewHeading(`시트에 없는 학생 ${preview.missing.length}명`);
+    addPreviewHeading(`명단 파일에 없는 학생 ${preview.missing.length}명`);
     addPreviewLine(preview.missing.join(', '));
-    addPreviewLine("시트에 없는 학생은 바꾸지 않아요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.");
+    addPreviewLine("명단 파일에 없는 학생은 바꾸지 않아요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.");
   }
   if (preview.bad.length > 0) {
     addPreviewHeading(`읽지 못한 줄 ${preview.bad.length}개`);
@@ -982,8 +1142,8 @@ function addPreviewLine(text) {
 }
 
 // 목적: 미리보기에서 확인한 명단을 실제로 추가하고 바꿉니다.
-// 이유: 서버가 같은 계산을 다시 해서, 그 사이 바뀐 명단에도 맞게 적용합니다. 시트에 없는 재원생은 바꾸지 않으므로, 퇴원생이면 교사가 직접 퇴원 처리하도록 알립니다(2026-12-16 답).
-// 방법: 미리보기 때 만든 행을 /api/import/apply로 보내고, 추가·바꿈 수를 토스트로 알립니다. 시트에 없는 학생이 있으면 오른쪽 아래 팝업을 띄웁니다. 그다음 창을 비우고 닫습니다.
+// 이유: 서버가 같은 계산을 다시 해서, 그 사이 바뀐 명단에도 맞게 적용합니다. 파일에 없는 재원생은 바꾸지 않으므로, 퇴원생이면 교사가 직접 퇴원 처리하도록 알립니다(2026-12-16 답).
+// 방법: 미리보기 때 만든 행을 /api/import/apply로 보내고, 추가·바꿈 수를 토스트로 알립니다. 파일에 없는 학생이 있으면 오른쪽 아래 팝업을 띄웁니다. 그다음 미리보기를 비우고 창을 닫습니다.
 async function applyPaste() {
   if (!pastedRows) return;
   pasteApplyBtn.disabled = true;
@@ -995,8 +1155,7 @@ async function applyPaste() {
   else if (added > 0) done = `${added}명을 추가했어요.`;
   else if (updated > 0) done = `${updated}명을 바꿨어요.`;
   showToast(done, 4000, 'info');
-  if (missing > 0) showNotice(`시트에 없는 학생이 ${missing}명 있어요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.`);
-  pasteBox.value = '';
+  if (missing > 0) showNotice(`명단 파일에 없는 학생이 ${missing}명 있어요. 퇴원생일 경우, 학생 정보를 누르면 '퇴원 처리'를 눌러 퇴원시킬 수 있어요.`);
   pastePreview.replaceChildren();
   pastedRows = null;
   pasteDialog.close();
@@ -1057,7 +1216,7 @@ function noticeRegister() {
   const conflicts = reg.cells.filter((c) => c.reason === 'conflict');
   if (!seen('conflict', conflicts.map((c) => `${c.date}:${c.id}`).join(','))) {
     const list = shortList(conflicts.map((c) => `${studentName(c.id)} ${shortDate(c.date)}`));
-    showNotice(`기록 화면과 학원 명부의 시각이 다른 칸이 ${conflicts.length}개 있어요(${list}). '명단 붙여넣기'의 학원 명부에서 맞는 시각을 골라 주세요.`, {
+    showNotice(`기록 화면과 학원 명부의 시각이 다른 칸이 ${conflicts.length}개 있어요(${list}). '명단 넣기'의 학원 명부에서 맞는 시각을 골라 주세요.`, {
       action: { label: '시각 고르기', onClick: openPaste },
     });
   }
@@ -1081,7 +1240,7 @@ function noticeRegister() {
   }
 }
 
-// 목적: 명단 붙여넣기 창을 엽니다.
+// 목적: 명단 넣기 창을 엽니다.
 // 이유: 머리줄 버튼과 시각이 다른 칸 알림의 "시각 고르기"가 같은 창을 엽니다.
 // 방법: 다른 창이 열려 있으면 닫고, 학원 명부 자리를 그린 뒤 엽니다.
 function openPaste() {
@@ -1090,7 +1249,7 @@ function openPaste() {
   openDialog(pasteDialog, drawRegister);
 }
 
-// 목적: 명단 붙여넣기 창의 학원 명부 자리(첨부한 파일, 파일 고르기, 후보, 밀린 쓰기, 확인할 것)를 그립니다.
+// 목적: 명단 넣기 창의 학원 명부 자리(첨부한 파일, 파일 고르기, 후보, 밀린 쓰기, 확인할 것)를 그립니다.
 // 이유: 원장은 이 창에서 명부를 첨부하고(결정 20), 시각이 다른 칸을 어느 쪽으로 맞출지 고릅니다(2026-12-18 질문 2). 파일 선택 창은 작업 표시줄 단추가 없어, 가려지면 Alt+Tab으로 찾게 안내합니다(2026-12-20 시험).
 // 방법: 명부 상태가 지난번과 같으면 다시 그리지 않아, 누르는 사이에 버튼이 바뀌지 않습니다(drawDevices와 같은 까닭). 버튼에는 data-act와 필요한 값을 두고, 누르기는 onRegisterClick이 받습니다. 글은 모두 textContent로 넣습니다.
 function drawRegister() {
@@ -1191,11 +1350,21 @@ async function onRegisterDrop(event) {
   if (data && !data.found) showToast('놓은 파일을 찾지 못해 파일 선택 창을 띄웠어요. 창에서 같은 파일을 골라 주세요.', 6000, 'info');
 }
 
+// 목적: 명단 파일 자리에 놓은 파일을 읽어 미리보기를 보여 줍니다.
+// 이유: 원장이 명단 파일을 파일 탐색기에서 끌어 올 수 있어야 합니다(2026-12-23 요청 4). 학원 명부와 달리 내용만 있으면 되므로 서버가 파일을 찾지 않습니다.
+// 방법: 브라우저가 파일을 열지 않게 막고, 첫 파일만 checkPaste로 넘깁니다.
+function onRosterDrop(event) {
+  event.preventDefault();
+  rosterDrop.classList.remove('over');
+  const file = event.dataTransfer.files[0];
+  if (file) checkPaste(file);
+}
+
 // 목적: 끌어다 놓은 파일이 첨부 자리 밖에 떨어지면 브라우저가 열지 않게 막습니다.
 // 이유: 크롬은 놓인 파일을 그 탭에서 열어 현황판이 사라집니다(결정 22).
-// 방법: 파일을 끄는 dragover와 drop이 첨부 자리 밖이면 기본 동작을 막고 놓을 수 없다고 표시합니다. 글자를 끄는 것은 그대로 둡니다.
+// 방법: 파일을 끄는 dragover와 drop이 학원 명부 자리나 명단 파일 자리 밖이면 기본 동작을 막고 놓을 수 없다고 표시합니다. 글자를 끄는 것은 그대로 둡니다.
 function blockStrayDrop(event) {
-  if (!event.dataTransfer || !event.dataTransfer.types.includes('Files') || registerDrop.contains(event.target)) return;
+  if (!event.dataTransfer || !event.dataTransfer.types.includes('Files') || registerDrop.contains(event.target) || rosterDrop.contains(event.target)) return;
   event.preventDefault();
   if (event.type === 'dragover') event.dataTransfer.dropEffect = 'none';
 }
@@ -1418,7 +1587,7 @@ function drawQr(url) {
 
 // 목적: 열려 있는 창의 내용을 최신 상태에 맞춥니다.
 // 이유: 폴링으로 반, 퇴원생, 기기 목록이 바뀌면 열린 창에도 보여야 합니다. 입력 중인 창을 다시 그리면 입력이 날아갑니다.
-// 방법: 열린 창마다, 그 안에서 입력칸에 포커스가 없을 때만 다시 그립니다. 명단 붙여넣기 창의 학원 명부 자리와 새 학생 확인 창은 명부 상태가 바뀐 때만 다시 그립니다.
+// 방법: 열린 창마다, 그 안에서 입력칸에 포커스가 없을 때만 다시 그립니다. 명단 넣기 창의 학원 명부 자리와 새 학생 확인 창은 명부 상태가 바뀐 때만 다시 그립니다.
 function refreshDialogs() {
   const typing = (dialog) => dialog.contains(document.activeElement)
     && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)
@@ -1516,12 +1685,21 @@ document.addEventListener('dragover', blockStrayDrop);
 document.addEventListener('drop', blockStrayDrop);
 document.getElementById('newcomers-apply').addEventListener('click', applyNewcomers);
 document.getElementById('place-apply').addEventListener('click', applyPlace);
-document.getElementById('paste-check').addEventListener('click', checkPaste);
-pasteApplyBtn.addEventListener('click', applyPaste);
-pasteBox.addEventListener('input', () => {
-  pasteApplyBtn.disabled = true;
-  pastedRows = null;
+rosterDrop.addEventListener('dragover', (event) => {
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+  rosterDrop.classList.add('over');
 });
+rosterDrop.addEventListener('dragleave', () => rosterDrop.classList.remove('over'));
+rosterDrop.addEventListener('drop', onRosterDrop);
+document.getElementById('roster-pick').addEventListener('click', () => rosterInput.click());
+// 같은 파일을 고쳐 다시 골라도 change가 오게 값을 바로 비운다. 이미 받은 File은 그대로 읽힌다.
+rosterInput.addEventListener('change', () => {
+  const file = rosterInput.files[0];
+  rosterInput.value = '';
+  if (file) checkPaste(file);
+});
+pasteApplyBtn.addEventListener('click', applyPaste);
 
 document.getElementById('open-devices').addEventListener('click', () => openDialog(devicesDialog, drawDevices));
 document.getElementById('pair-start').addEventListener('click', () => act('/api/devices/pair', {}));
