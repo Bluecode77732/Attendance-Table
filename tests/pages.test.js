@@ -1848,7 +1848,7 @@ describe('화면 — 명단 파일 결과 팝업', { skip: BROWSER ? false : 'Ch
     assert.doesNotMatch(inside.text, /가나|다라|추가할 학생/, '이름과 자세한 내용은 팝업에만 있어요');
     assert.equal(inside.table, 0);
     assert.equal(inside.apply, 0, '"적용하기"는 팝업 안에 있어요');
-    assert.deepEqual(inside.foot, ['닫기']);
+    assert.deepEqual(inside.foot, ['학생 명단 전체 확인하기', '닫기']);
     assert.equal(inside.reopen, '결과 다시 보기');
     assert.equal(await popup(`[...d.querySelectorAll('.dialog-foot button')].map((b) => b.textContent).join('|')`), '적용하기|닫기');
   });
@@ -2129,6 +2129,173 @@ describe('화면 — 명단 파일 삭제 단추', { skip: BROWSER ? false : 'Ch
     await answer(true);
     await press(CLEAR);
     assert.deepEqual(await names(), ['가나', '다라']);
+  });
+
+  it('화면에 스크립트 오류가 없어요', () => {
+    assert.deepEqual(errors, []);
+  });
+});
+
+describe('화면 — 학생 명단 전체 팝업', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
+  let server;
+  let api;
+  let browser;
+  let profileDir;
+  let board;
+  const errors = [];
+  const OPEN = '#roster-all-open';
+  const ALL = 'roster-all-dialog';
+  // 번호는 가린 채 보이고, 퇴원생은 빠지며, 이름 가나다순입니다. 이름과 반 이름의 꺾쇠는 마크업으로 읽히면 안 됩니다(반 칸은 /로도 나뉘어서 닫는 태그는 쓰지 않습니다).
+  const FIRST = [
+    ['가나', '01011112222', '3시 타임, 4시 타임'],
+    ['다라', '01033334444', '4시 타임'],
+    ['마바', '', ''],
+    ['나<b>다</b>', '01077778888', '<i>엑스'],
+    ['사아', '01055556666', '3시 타임'],
+  ];
+  const view = () => board.evaluate(`(() => { const d = document.getElementById('${ALL}'); return d && ({
+    open: d.open,
+    modal: d.matches(':modal'),
+    title: d.querySelector('.dialog-title').textContent,
+    head: [...d.querySelectorAll('thead th')].map((th) => th.textContent),
+    rows: [...d.querySelectorAll('tbody tr')].map((tr) => [...tr.children].map((td) => td.textContent)),
+    text: d.textContent,
+    markup: d.querySelectorAll('b, i').length,
+    pasteOpen: document.getElementById('paste-dialog').open,
+  }); })()`);
+  // 목적: 화면 안 요소를 실제 마우스 입력(CDP)으로 한 번 누릅니다.
+  // 이유: 사용자가 누르는 길로 시험해야 하고(CLAUDE > Testing), 모달 창이 가린 단추는 눌러지지 않아 그것도 드러납니다.
+  // 방법: 요소 가운데(점으로 정하면 왼쪽 위 모서리) 좌표를 구해 mousePressed와 mouseReleased를 보냅니다.
+  const press = async (selector, corner = false) => {
+    const spot = await board.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return ${corner ? '{ x: r.left + 5, y: r.top + 5 }' : '{ x: r.left + r.width / 2, y: r.top + r.height / 2 }'}; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await board.send('Input.dispatchMouseEvent', { type, x: spot.x, y: spot.y, button: 'left', clickCount: 1 });
+    }
+    await wait(300);
+  };
+
+  before(async () => {
+    server = await startServer();
+    api = clients(server.port);
+    await api.teacher('/api/import/apply', { rows: FIRST });
+    const sa = (await api.teacher('/api/state')).json.students.find((s) => s.name === '사아');
+    await api.teacher('/api/leave', { id: sa.id });
+    profileDir = makeTempDir();
+    browser = await startBrowser(profileDir);
+    board = await openTab(browser.port, `http://localhost:${server.port}/`, { width: 1366, height: 768, mobile: false }, errors);
+  });
+
+  after(async () => {
+    board?.close();
+    if (browser) {
+      browser.child.kill();
+      await wait(500);
+    }
+    await server.stop();
+    removeDir(server.dir);
+    try {
+      removeDir(profileDir);
+    } catch {
+      // 브라우저가 프로필 파일을 늦게 놓을 때가 있습니다. 임시 폴더라 남아도 해가 없습니다.
+    }
+  });
+
+  it('"명단 넣기" 창에 "학생 명단 전체 확인하기" 단추가 있고, 누르기 전에는 팝업이 닫혀 있어요', async () => {
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    assert.equal(await board.evaluate(`document.querySelector('#paste-dialog ${OPEN}')?.textContent`), '학생 명단 전체 확인하기');
+    assert.equal(await board.evaluate(`document.getElementById('${ALL}')?.open`), false);
+  });
+
+  it('누르면 팝업이 열리고, 이름 가나다순 이름·반·번호 표로 보여요(퇴원생 빠짐, 번호 가림, 번호 없으면 빈칸)', async () => {
+    await press(OPEN);
+    const v = await view();
+    assert.equal(v.open, true);
+    assert.equal(v.modal, true);
+    assert.equal(v.title, '학생 명단 전체');
+    assert.deepEqual(v.head, ['이름', '반', '번호']);
+    assert.deepEqual(v.rows, [
+      ['가나', '3시 타임, 4시 타임', '010-****-2222'],
+      ['나<b>다</b>', '<i>엑스', '010-****-8888'],
+      ['다라', '4시 타임', '010-****-4444'],
+      ['마바', '', ''],
+    ]);
+    assert.match(v.text, /학생 4명/);
+    assert.match(v.text, /번호는 가려서 보여요/);
+    assert.doesNotMatch(v.text, /사아/, '퇴원생은 빠져요');
+    assert.doesNotMatch(v.text, /1111|3333|7777|5555|01011112222/, '번호의 가운데는 보이지 않아요');
+  });
+
+  it('이름과 반 이름은 글자로만 들어가요(마크업으로 읽히지 않음)', async () => {
+    assert.equal((await view()).markup, 0);
+  });
+
+  it('Esc는 팝업만 닫고 명단 넣기 창은 그대로예요', async () => {
+    await press(`#${ALL} .dialog-title`, true);
+    for (const type of ['keyDown', 'keyUp']) {
+      await board.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    }
+    await wait(300);
+    const v = await view();
+    assert.equal(v.open, false);
+    assert.equal(v.pasteOpen, true);
+  });
+
+  it('"닫기"도 팝업만 닫고, 학생과 번호는 그대로예요', async () => {
+    await press(OPEN);
+    assert.equal((await view()).open, true);
+    await press(`#${ALL} [data-close]`);
+    const v = await view();
+    assert.equal(v.open, false);
+    assert.equal(v.pasteOpen, true);
+    const students = (await api.teacher('/api/state')).json.students;
+    assert.equal(students.length, 5);
+    assert.equal(students.find((s) => s.name === '가나').phone, '01011112222', '서버의 번호는 가리지 않은 그대로예요');
+  });
+
+  it('열려 있는 동안 학생이 늘면 표가 따라 바뀌어요', async () => {
+    await press(OPEN);
+    await api.teacher('/api/import/apply', { rows: [['아자', '01099990000', '']] });
+    await wait(2600);
+    const v = await view();
+    assert.deepEqual(v.rows.map((r) => r[0]), ['가나', '나<b>다</b>', '다라', '마바', '아자']);
+    assert.deepEqual(v.rows.at(-1), ['아자', '', '010-****-0000']);
+    assert.match(v.text, /학생 5명/);
+  });
+
+  it('명단 넣기 창을 닫으면 팝업도 함께 닫혀요', async () => {
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
+    const v = await view();
+    assert.equal(v.open, false);
+    assert.equal(v.pasteOpen, false);
+  });
+
+  it('학생이 없으면 안내 한 줄이 나와요', async () => {
+    const empty = await startServer();
+    const tab = await openTab(browser.port, `http://localhost:${empty.port}/`, { width: 1366, height: 768, mobile: false }, errors);
+    try {
+      await tab.evaluate(`document.getElementById('open-paste').click()`);
+      await tab.evaluate(`document.querySelector('${OPEN}').click()`);
+      const text = await tab.evaluate(`document.getElementById('${ALL}').textContent`);
+      assert.match(text, /학생이 없어요/);
+      assert.equal(await tab.evaluate(`document.querySelectorAll('#${ALL} tbody tr').length`), 0);
+    } finally {
+      tab.close();
+      await empty.stop();
+      removeDir(empty.dir);
+    }
+  });
+
+  it('학생이 60명이어도 팝업이 화면 안에 들어오고 줄이 모두 나오며 표만 스크롤돼요, 읽는 중 폴링은 스크롤을 되돌리지 않아요', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => [`차례${String(i).padStart(2, '0')}`, `010-4444-${1000 + i}`, '3시 타임']);
+    await api.teacher('/api/import/apply', { rows: many });
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    await press(OPEN);
+    const fit = await board.evaluate(`(() => { const d = document.getElementById('${ALL}'); const r = d.getBoundingClientRect(); const b = d.querySelector('[data-close]').getBoundingClientRect(); const body = d.querySelector('.result-body'); return { rows: d.querySelectorAll('tbody tr').length, inside: r.top >= 0 && r.bottom <= innerHeight, closeShown: b.top >= 0 && b.bottom <= innerHeight, scrolls: body.scrollHeight > body.clientHeight }; })()`);
+    assert.deepEqual(fit, { rows: 65, inside: true, closeShown: true, scrolls: true });
+    await board.evaluate(`document.querySelector('#${ALL} .result-body').scrollTop = 150`);
+    await wait(2600);
+    assert.equal(await board.evaluate(`document.querySelector('#${ALL} .result-body').scrollTop`), 150);
+    await board.evaluate(`document.getElementById('paste-dialog').close()`);
   });
 
   it('화면에 스크립트 오류가 없어요', () => {

@@ -73,6 +73,9 @@ const pastePreview = document.getElementById('paste-preview');
 const rosterResultDialog = document.getElementById('roster-result-dialog');
 const rosterResult = document.getElementById('roster-result');
 const rosterApplyBtn = document.getElementById('roster-apply');
+const rosterAllDialog = document.getElementById('roster-all-dialog');
+const rosterAllNote = document.getElementById('roster-all-note');
+const rosterAll = document.getElementById('roster-all');
 const devicesDialog = document.getElementById('devices-dialog');
 const deviceQr = document.getElementById('device-qr');
 const deviceUrl = document.getElementById('device-url');
@@ -115,6 +118,7 @@ let toastTimer = null;
 let toastKind = '';
 let addedId = null; // 방금 추가해 이름을 입력 중인 학생. 이름을 마치면 부·학년을 묻습니다(결정 8)
 let drawnRegisterKey = null;
+let drawnRosterAllKey = null; // 학생 명단 전체 팝업에 마지막으로 그린 줄들. 같으면 다시 그리지 않아 스크롤이 되돌아가지 않습니다
 let drawnNewcomersKey = null;
 let placeIds = []; // 부·학년 고르기 창에 보인 학생
 // 명부 알림을 마지막으로 띄운 때의 값. 같은 값이면 다시 띄우지 않고, 바뀌면 띄웁니다. 현황판을 새로 열면 남아 있는 알림을 다시 띄웁니다
@@ -890,6 +894,50 @@ function drawLeftList() {
   }
 }
 
+// 목적: 번호를 앞 세 자리와 뒤 네 자리만 남기고 '010-****-1234'처럼 가립니다. 번호가 없으면 빈 글을 돌려줍니다.
+// 이유: 학생 명단 전체 팝업은 모든 학생의 번호를 한 화면에 모아 TV에 보입니다. 번호는 개발자 답(2026-12-24)대로 가려서 보이고, 전체는 학생별 "정보"에서 봅니다.
+// 방법: 서버가 저장하는 번호는 숫자만 9~11자리(cleanPhone)라서, 앞 3자리와 뒤 4자리를 잘라 별표 네 개를 끼웁니다.
+function maskPhone(phone) {
+  return phone ? `${phone.slice(0, 3)}-****-${phone.slice(-4)}` : '';
+}
+
+// 목적: 학생 명단 전체 팝업의 안내 글과 이름 | 반 | 번호 표를 그립니다.
+// 이유: 원장이 현황판에 있는 학생을 한눈에 확인할 수 있어야 합니다(R8). 퇴원생은 현황판처럼 뺍니다. 폴링이 2초마다 불러도 줄이 같으면 건드리지 않아야 훑어보던 스크롤이 맨 위로 돌아가지 않습니다.
+// 방법: 퇴원하지 않은 학생을 이름 가나다순(같으면 id 순)으로 세워 이름, 반 이름(반 목록 순서, 쉼표로 잇기), 가린 번호의 줄을 만들고, 지난번 줄과 같으면 멈춥니다. 다르면 지금 스크롤 위치를 기억해 다시 그린 뒤 되돌립니다. 모든 글은 textContent로 넣습니다.
+function drawRosterAll() {
+  const lines = students
+    .filter((s) => !s.left)
+    .sort((a, b) => a.name.localeCompare(b.name, 'ko') || a.id - b.id)
+    .map((s) => [s.name, classNamesOf(s, shownClasses).join(', '), maskPhone(s.phone)]);
+  const key = JSON.stringify(lines);
+  if (key === drawnRosterAllKey) return;
+  drawnRosterAllKey = key;
+  const scrolled = rosterAll.scrollTop;
+  rosterAll.replaceChildren();
+  if (lines.length === 0) {
+    rosterAllNote.textContent = '';
+    addPreviewLine('학생이 없어요.', rosterAll);
+    return;
+  }
+  rosterAllNote.textContent = `학생 ${lines.length}명. 번호는 가려서 보여요. 전체 번호는 학생 칸의 "정보"에서 확인해 주세요.`;
+  const table = document.createElement('table');
+  table.className = 'result-table';
+  const head = table.createTHead().insertRow();
+  for (const title of ['이름', '반', '번호']) {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = title;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const line of lines) {
+    const tr = body.insertRow();
+    for (const cell of line) tr.insertCell().textContent = cell;
+  }
+  rosterAll.append(table);
+  rosterAll.scrollTop = scrolled;
+}
+
 // 목적: 표 글자(명단 텍스트 파일)를 줄과 칸으로 나눕니다.
 // 이유: 엑셀은 칸 안에 줄바꿈이나 따옴표가 있으면 그 칸을 따옴표로 감쌉니다. 줄바꿈으로만 나누면 한 칸이 두 학생으로 쪼개집니다. 텍스트 파일은 탭 대신 쉼표로 칸을 나눈 것도 있습니다.
 // 방법: 글자를 차례로 읽습니다. 칸은 sep(기본 탭)으로 나눕니다. 따옴표로 시작한 칸은 닫는 따옴표까지 한 칸이고, 안의 "" 는 " 하나입니다. 칸 안의 줄바꿈은 공백으로 바꿉니다.
@@ -1511,6 +1559,14 @@ function noticeRegister() {
   }
 }
 
+// 목적: 학생 명단 전체 팝업을 엽니다.
+// 이유: "명단 넣기" 창의 "학생 명단 전체 확인하기" 단추가 누릅니다(R8).
+// 방법: 지난번에 그린 줄을 잊게 해서 항상 새로 그린 뒤 엽니다. 팝업을 닫은 사이에 바뀐 학생이 남지 않게 하려는 것입니다.
+function openRosterAll() {
+  drawnRosterAllKey = null;
+  openDialog(rosterAllDialog, drawRosterAll);
+}
+
 // 목적: 명단 넣기 창을 엽니다.
 // 이유: 머리줄 버튼과 시각이 다른 칸 알림의 "시각 고르기"가 같은 창을 엽니다.
 // 방법: 다른 창이 열려 있으면 닫고, 학원 명부 자리를 그린 뒤 엽니다.
@@ -1858,7 +1914,7 @@ function drawQr(url) {
 
 // 목적: 열려 있는 창의 내용을 최신 상태에 맞춥니다.
 // 이유: 폴링으로 반, 퇴원생, 기기 목록이 바뀌면 열린 창에도 보여야 합니다. 입력 중인 창을 다시 그리면 입력이 날아갑니다.
-// 방법: 열린 창마다, 그 안에서 입력칸에 포커스가 없을 때만 다시 그립니다. 명단 넣기 창의 학원 명부 자리와 새 학생 확인 창은 명부 상태가 바뀐 때만 다시 그립니다.
+// 방법: 열린 창마다, 그 안에서 입력칸에 포커스가 없을 때만 다시 그립니다. 명단 넣기 창의 학원 명부 자리와 새 학생 확인 창은 명부 상태가 바뀐 때만 다시 그립니다. 학생 명단 전체 팝업은 줄이 바뀐 때만 다시 그립니다(drawRosterAll).
 function refreshDialogs() {
   const typing = (dialog) => dialog.contains(document.activeElement)
     && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)
@@ -1868,6 +1924,7 @@ function refreshDialogs() {
   if (leftDialog.open) drawLeftList();
   if (devicesDialog.open && !typing(devicesDialog)) drawDevices();
   if (pasteDialog.open) drawRegister();
+  if (rosterAllDialog.open) drawRosterAll();
   if (newcomersDialog.open) {
     if (state.register.newStudents.length) drawNewcomers();
     else newcomersDialog.close();
@@ -1978,8 +2035,12 @@ rosterInput.addEventListener('change', () => {
 });
 rosterApplyBtn.addEventListener('click', applyPaste);
 rosterClearBtn.addEventListener('click', clearRoster);
-// 명단 넣기 창이 닫히면(바깥에서 닫아도) 결과 팝업이 홀로 남지 않게 함께 닫는다.
-pasteDialog.addEventListener('close', () => rosterResultDialog.close());
+document.getElementById('roster-all-open').addEventListener('click', openRosterAll);
+// 명단 넣기 창이 닫히면(바깥에서 닫아도) 결과 팝업과 학생 명단 전체 팝업이 홀로 남지 않게 함께 닫는다.
+pasteDialog.addEventListener('close', () => {
+  rosterResultDialog.close();
+  rosterAllDialog.close();
+});
 // 크롬은 사용자 입력 없이 이어서 연 모달 창들을 한 묶음으로 보고 Esc 한 번에 모두 닫는다. 팝업의 Esc는 팝업만 닫도록 직접 처리한다.
 rosterResultDialog.addEventListener('cancel', (event) => {
   event.preventDefault();

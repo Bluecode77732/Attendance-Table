@@ -106,7 +106,18 @@
     </div>
     <div id="paste-preview" class="preview" aria-live="polite"></div>
     <div class="dialog-foot">
+      <button id="roster-all-open" class="btn" type="button">학생 명단 전체 확인하기</button>
       <button class="btn" type="button" data-close>닫기</button>
+    </div>
+  </dialog>
+
+  <!-- 지금 현황판에 있는 학생 전체를 이름 | 반 | 번호 표로 보는 팝업(2026-12-24, R8). 번호는 TV에 그대로 보이지 않게 가립니다 -->
+  <dialog id="roster-all-dialog" aria-labelledby="roster-all-title">
+    <p id="roster-all-title" class="dialog-title">학생 명단 전체</p>
+    <p id="roster-all-note" class="note"></p>
+    <div id="roster-all" class="preview result-body"></div>
+    <div class="dialog-foot">
+      <button class="btn" type="button" data-close autofocus>닫기</button>
     </div>
   </dialog>
 

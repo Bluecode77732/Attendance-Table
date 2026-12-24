@@ -333,6 +333,8 @@ dialog.big-notice::backdrop { background: rgba(20, 20, 20, 0.4); }
 dialog#roster-result-dialog[open] { display: flex; flex-direction: column; width: min(50rem, 94vw); }
 .preview.result-body { flex: 1 1 auto; min-height: 0; max-height: none; }
 .preview .result-reopen { margin: 0.3rem 0; }
+/* 학생 명단 전체 팝업(2026-12-24, R8). 위와 같이 팝업은 화면 안에 들어오고 표만 스크롤됩니다 */
+dialog#roster-all-dialog[open] { display: flex; flex-direction: column; width: min(40rem, 94vw); }
 .result-table { width: 100%; margin: 0.4rem 0; border-collapse: collapse; font-size: 0.95rem; }
 .result-table th, .result-table td { padding: 0.25rem 0.6rem; border-bottom: 1px solid #eee; text-align: left; word-break: keep-all; }
 .result-table th { position: sticky; top: 0; background: #fff; font-weight: 800; }
