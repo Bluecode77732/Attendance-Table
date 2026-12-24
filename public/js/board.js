@@ -9,8 +9,9 @@ const POLL_MS = 2000;
 const PASTE_BYTES_MAX = 63_000; // 서버의 요청 크기 한도(64KB) 안에 들어가게 미리 막습니다
 const ROSTER_FILE_MAX = 5_000_000; // 명단 파일 크기 한도. 500명 명단 파일은 이보다 훨씬 작습니다
 const HEADER_SCAN_LINES = 5; // 명단 파일에서 제목 줄을 찾아볼 위쪽 줄 수(값이 있는 줄 기준). 1행에 표 제목이 있는 명단을 위해 첫 줄만 보지 않습니다(2026-12-24)
-const NO_TITLE_WARNING = "제목 줄을 찾지 못했어요. 엑셀 파일 맨 위 줄에 '이름', '휴대폰', '반'처럼 칸 제목을 적어 저장한 뒤 다시 첨부해 주세요. 지금은 칸 제목 없이 읽어서 반은 넣지 못해요.";
-const NO_PHONE_WARNING = "번호 칸을 찾지 못했어요. 번호가 든 칸의 제목을 '휴대폰'으로 고쳐 저장한 뒤 다시 첨부해 주세요. 지금 적용하면 번호 없이 이름만 들어가요.";
+const NO_TITLE_WARNING = "제목 줄을 찾지 못했어요. 엑셀 파일 맨 위 줄에 '이름', '전화번호', '반'처럼 칸 제목을 적어 저장한 뒤 다시 첨부해 주세요. 지금은 칸 제목 없이 읽어서 반은 넣지 못해요.";
+const NO_PHONE_WARNING = '번호 칸을 찾지 못했어요. 학생 명부와 번호 명부를 다르게 관리하고 계시면, 따로 첨부해 주세요. 지금 적용하면 번호 없이 이름만 들어가요.';
+const DUPLICATE_NAME_REASON = '위 줄과 이름이 같아 건너뜁니다.'; // lib/roster.ts planImport의 같은 글자. 서버가 이 까닭으로 돌려준 줄은 줄 번호를 모아 한 줄로 보입니다(R12, 2026-12-24)
 const XLSX_UNREADABLE = '엑셀 파일을 읽을 수 없습니다. 암호가 걸려 있으면 풀고, 엑셀에서 열리는지 확인해 주세요.';
 const NOTICE_MS = 15_000; // 오른쪽 아래 알림 팝업은 쌓였든 혼자든 15초 뒤 사라집니다(2026-12-16 개발자 답)
 const NOTICE_FADE_MS = 700; // 알림 팝업이 서서히 뜨고 사라지는 시간. board.css의 .notice 0.7s와 같아야 합니다(2026-12-18 개발자 요청)
@@ -67,6 +68,7 @@ const leftListEl = document.getElementById('left-list');
 const pasteDialog = document.getElementById('paste-dialog');
 const rosterDrop = document.getElementById('roster-drop');
 const rosterInput = document.getElementById('roster-input');
+const rosterClearBtn = document.getElementById('roster-clear');
 const pastePreview = document.getElementById('paste-preview');
 const rosterResultDialog = document.getElementById('roster-result-dialog');
 const rosterResult = document.getElementById('roster-result');
@@ -1171,7 +1173,7 @@ function zipPath(dir, target) {
 
 // 목적: 첨부한 명단 파일을 읽어 서버에 보내고 결과 팝업을 저절로 띄웁니다. 아직 저장하지 않습니다.
 // 이유: 추가하거나 바꿀 학생과 건너뛸 행을 확인한 뒤에만 명단이 바뀌어야 합니다(DEC-12, 2026-12-14 "가"안). 붙여넣기 칸 대신 파일을 받습니다(2026-12-23 요청 4). 읽을 수 없는 파일은 보여 줄 표가 없어, 팝업 없이 창 안에 까닭과 고치는 길만 적습니다(R7, 2026-12-24 개발자 답 (라)).
-// 방법: 앞서 열린 결과 팝업을 닫고 지운 뒤, 읽은 파일 이름을 창 안에 적고, readRosterFile과 parsePaste로 행을 만들어 showPreview로 넘깁니다. 그사이 다른 파일을 고르면(rosterReads가 바뀜) 이 결과는 버립니다.
+// 방법: 앞서 열린 결과 팝업을 닫고 지운 뒤, 읽은 파일 이름을 창 안에 적고 "삭제" 단추를 보입니다(읽을 수 없는 파일이어도 안내 글을 지울 수 있게). readRosterFile과 parsePaste로 행을 만들어 showPreview로 넘깁니다. 그사이 다른 파일을 고르거나 "삭제"를 누르면(rosterReads가 바뀜) 이 결과는 버립니다.
 async function checkPaste(file) {
   const read = ++rosterReads;
   rosterApplyBtn.disabled = true;
@@ -1181,6 +1183,7 @@ async function checkPaste(file) {
   rosterResult.replaceChildren();
   pastePreview.replaceChildren();
   addPreviewLine(`읽은 파일: ${file.name}`, pastePreview);
+  rosterClearBtn.hidden = false;
   let lines;
   try {
     lines = await readRosterFile(file);
@@ -1202,7 +1205,7 @@ async function checkPaste(file) {
 
 // 목적: 읽은 명단 행을 서버에 보내 계산한 결과를 팝업(#roster-result-dialog)에 그리고 저절로 엽니다. 창 안에는 한 줄 요약과 "결과 다시 보기"만 남깁니다. 아직 저장하지 않습니다.
 // 이유: 원장이 결과를 한눈에 잡도록 읽은 표 전체와 읽지 못한 줄을 팝업에 보이고, 경고·번호 고르기·"적용하기"도 그 안에 모읍니다(R7, 2026-12-24 개발자 답 (가)~(마)). 번호가 둘인 줄에서 번호를 고르면 파일을 다시 읽지 않고 같은 행으로 결과만 다시 그려야 합니다(2026-12-24 개발자 답 (바)). 제목 줄을 못 찾아 번호나 반이 빠지는 것을 적용하기 전에 알려야 합니다(R5, (가)).
-// 방법: 크기를 확인하고 /api/import/preview를 부릅니다. 실패하면 팝업 없이 failPreview로 창 안에 까닭을 적습니다. 그사이 다른 파일을 고르거나 다시 그리면(rosterReads가 바뀜) 이 결과는 버립니다. 답이 오면 팝업의 스크롤 위치를 기억한 채 지우고, 경고, 읽은 칸, 번호 고르기, 인원 수, 표, 읽지 못한 줄 순으로 그립니다. 번호 고르기는 표 위에 둡니다(아래에 두면 스크롤해야 보입니다). 아직 고르지 않은 줄 수는 pastedUnresolved에 적고, 추가하거나 바꿀 학생이 있으면 "적용하기"를 켭니다. 팝업이 이미 열려 있으면 다시 열지 않아 겹치지 않습니다.
+// 방법: 크기를 확인하고 /api/import/preview를 부릅니다. 실패하면 팝업 없이 failPreview로 창 안에 까닭을 적습니다. 그사이 다른 파일을 고르거나 다시 그리거나 "삭제"를 누르면(rosterReads가 바뀜) 이 결과는 버립니다. 답이 오면 팝업의 스크롤 위치를 기억한 채 지우고, 경고, 읽은 칸, 번호 고르기, 인원 수, 표, 읽지 못한 줄 순으로 그립니다. 번호 고르기는 표 위에 둡니다(아래에 두면 스크롤해야 보입니다). 읽지 못한 줄은 까닭이 '위 줄과 이름이 같아 건너뜁니다.'인 줄의 번호를 모아 첫 번째 자리에 한 줄로 보이고(R12), 다른 까닭은 줄마다 보입니다. 아직 고르지 않은 줄 수는 pastedUnresolved에 적고, 추가하거나 바꿀 학생이 있으면 "적용하기"를 켭니다. 팝업이 이미 열려 있으면 다시 열지 않아 겹치지 않습니다.
 async function showPreview(parsed, read) {
   rosterApplyBtn.disabled = true;
   pastedRows = null;
@@ -1250,7 +1253,14 @@ async function showPreview(parsed, read) {
   drawRosterTable(parsed.rows);
   if (preview.bad.length > 0) {
     addPreviewHeading(`읽지 못한 줄 ${preview.bad.length}개`);
+    const repeated = preview.bad.filter((b) => b.reason === DUPLICATE_NAME_REASON).map((b) => parsed.lineNumbers[b.line - 1]);
+    let repeatedShown = false;
     for (const b of preview.bad) {
+      if (b.reason === DUPLICATE_NAME_REASON) {
+        if (!repeatedShown) addPreviewLine(`${repeated.join(', ')}번째 줄: ${DUPLICATE_NAME_REASON}`);
+        repeatedShown = true;
+        continue;
+      }
       const index = b.line - 1;
       const unpicked = parsed.multi.has(index) && !parsed.choice.has(index);
       addPreviewLine(`${parsed.lineNumbers[index]}번째 줄: ${unpicked ? '한 칸에 번호가 둘이에요. 위에서 번호를 골라 주세요.' : b.reason}`);
@@ -1383,7 +1393,7 @@ function addPreviewWarning(text) {
 
 // 목적: 결과 팝업에서 확인한 명단을 실제로 추가하고 바꿉니다.
 // 이유: 서버가 같은 계산을 다시 해서, 그 사이 바뀐 명단에도 맞게 적용합니다. 파일에 없는 재원생은 바꾸지 않으므로, 퇴원생이면 교사가 직접 퇴원 처리하도록 알립니다(2026-12-16 답).
-// 방법: 결과 팝업을 그릴 때 만든 행을 /api/import/apply로 보내고, 추가·바꿈 수를 토스트로 알립니다. 파일에 없는 학생이 있으면 오른쪽 아래 팝업을 띄웁니다. 번호를 고르지 않은 줄(서버가 읽지 못한 줄로 돌려 넣지 않은 줄)이 있으면 파일을 다시 첨부해 고를 수 있다고 팝업으로 알립니다. 그다음 창 안 요약과 결과 팝업을 비우고, 팝업과 명단 넣기 창을 함께 닫습니다.
+// 방법: 결과 팝업을 그릴 때 만든 행을 /api/import/apply로 보내고, 추가·바꿈 수를 토스트로 알립니다. 파일에 없는 학생이 있으면 오른쪽 아래 팝업을 띄웁니다. 번호를 고르지 않은 줄(서버가 읽지 못한 줄로 돌려 넣지 않은 줄)이 있으면 파일을 다시 첨부해 고를 수 있다고 팝업으로 알립니다. 그다음 창 안 요약과 결과 팝업을 비우고 "삭제" 단추를 숨기며, 팝업과 명단 넣기 창을 함께 닫습니다.
 async function applyPaste() {
   if (!pastedRows) return;
   rosterApplyBtn.disabled = true;
@@ -1401,8 +1411,25 @@ async function applyPaste() {
   pastePreview.replaceChildren();
   rosterResult.replaceChildren();
   pastedRows = null;
+  rosterClearBtn.hidden = true;
   rosterResultDialog.close();
   pasteDialog.close();
+}
+
+// 목적: 고른 명단 파일과 읽은 결과를 화면에서 한 번에 비웁니다("삭제" 단추).
+// 이유: 잘못 고른 파일을 거두려면 창을 닫고 다시 열어도 지난 결과가 남아 있어, 원장이 파일을 거둘 길이 없었습니다(R9 가, 2026-12-24 개발자 요청). 서버에는 저장된 것이 없어 화면 상태만 비우고, 이미 "적용하기"로 넣은 학생은 되돌리지 않습니다(개발자 답: 학생마다 있는 퇴원·삭제로 뺍니다).
+// 방법: confirm으로 먼저 묻고 취소하면 아무것도 바꾸지 않습니다. 확인하면 rosterReads를 올려 아직 오지 않은 읽기·미리보기 결과를 버리게 하고, 결과 팝업을 닫고, 읽은 행(pastedRows)·번호 고르기 수·"적용하기"·창 안 요약·팝업 본문·파일 입력의 값을 비우고, 단추를 숨깁니다. 서버 요청은 보내지 않습니다.
+function clearRoster() {
+  if (!confirm("고른 명단 파일과 읽은 결과를 화면에서 지울까요?\n이미 '적용하기'로 넣은 학생은 그대로 있어요.")) return;
+  rosterReads += 1;
+  rosterApplyBtn.disabled = true;
+  pastedRows = null;
+  pastedUnresolved = 0;
+  rosterResultDialog.close();
+  rosterResult.replaceChildren();
+  pastePreview.replaceChildren();
+  rosterInput.value = '';
+  rosterClearBtn.hidden = true;
 }
 
 // 목적: 학생 id로 지금 이름을 찾습니다.
@@ -1950,6 +1977,7 @@ rosterInput.addEventListener('change', () => {
   if (file) checkPaste(file);
 });
 rosterApplyBtn.addEventListener('click', applyPaste);
+rosterClearBtn.addEventListener('click', clearRoster);
 // 명단 넣기 창이 닫히면(바깥에서 닫아도) 결과 팝업이 홀로 남지 않게 함께 닫는다.
 pasteDialog.addEventListener('close', () => rosterResultDialog.close());
 // 크롬은 사용자 입력 없이 이어서 연 모달 창들을 한 묶음으로 보고 Esc 한 번에 모두 닫는다. 팝업의 Esc는 팝업만 닫도록 직접 처리한다.

@@ -1582,8 +1582,8 @@ describe('화면 — 다시 켠 뒤 학원 명부 안내', { skip: BROWSER ? fal
 });
 
 describe('화면 — 명단 제목 줄', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
-  const NO_TITLE = "제목 줄을 찾지 못했어요. 엑셀 파일 맨 위 줄에 '이름', '휴대폰', '반'처럼 칸 제목을 적어 저장한 뒤 다시 첨부해 주세요. 지금은 칸 제목 없이 읽어서 반은 넣지 못해요.";
-  const NO_PHONE = "번호 칸을 찾지 못했어요. 번호가 든 칸의 제목을 '휴대폰'으로 고쳐 저장한 뒤 다시 첨부해 주세요. 지금 적용하면 번호 없이 이름만 들어가요.";
+  const NO_TITLE = "제목 줄을 찾지 못했어요. 엑셀 파일 맨 위 줄에 '이름', '전화번호', '반'처럼 칸 제목을 적어 저장한 뒤 다시 첨부해 주세요. 지금은 칸 제목 없이 읽어서 반은 넣지 못해요.";
+  const NO_PHONE = '번호 칸을 찾지 못했어요. 학생 명부와 번호 명부를 다르게 관리하고 계시면, 따로 첨부해 주세요. 지금 적용하면 번호 없이 이름만 들어가요.';
   let server;
   let api;
   let browser;
@@ -1645,7 +1645,7 @@ describe('화면 — 명단 제목 줄', { skip: BROWSER ? false : 'Chrome이나
     assert.doesNotMatch(preview, /제목 줄: /);
   });
 
-  for (const [nameTitle, phoneTitle] of [['학생명', '연락처'], ['원생명', 'HP'], ['성함', 'H.P'], ['학생', '폰'], ['이름', '휴대전화'], ['이름', '핸드폰 번호'], ['이름', 'Mobile']]) {
+  for (const [nameTitle, phoneTitle] of [['학생명', '연락처'], ['원생명', 'HP'], ['성함', 'H.P'], ['학생', '폰'], ['이름', '휴대전화'], ['이름', '핸드폰 번호'], ['이름', 'Mobile'], ['이름', '전화번호'], ['이름', '전화 번호'], ['이름', '핸드폰번호'], ['이름', 'Tel']]) {
     it(`제목 '${nameTitle}'와 '${phoneTitle}'를 이름과 번호 칸으로 읽어요`, async () => {
       const { preview, rows } = await attach(`${nameTitle}\t${phoneTitle}\n가나\t010-1111-2222\n다라\t01033334444\n`);
       assert.deepEqual(rows, [['가나', '010-1111-2222', ''], ['다라', '01033334444', '']]);
@@ -1689,6 +1689,31 @@ describe('화면 — 명단 제목 줄', { skip: BROWSER ? false : 'Chrome이나
     assert.deepEqual(rows, [['가나', '', ''], ['다라', '', '']]);
     assert.ok(preview.includes(NO_PHONE), preview);
     assert.doesNotMatch(preview, /제목 줄을 찾지 못했어요/);
+  });
+
+  it("'전번'처럼 제목으로는 못 알아보는 번호 칸은 값을 보고 읽고, 짐작했다고 알려요(2026-12-24 R11)", async () => {
+    const { preview, rows } = await attach('이름\t전번\n가나\t010-1111-2222\n다라\t01033334444\n');
+    assert.deepEqual(rows, [['가나', '010-1111-2222', ''], ['다라', '01033334444', '']]);
+    assert.match(preview, /번호 칸: 2번째 칸\(제목을 알아보지 못해 값을 보고 짐작했어요\)/);
+  });
+
+  it('번호 칸이 없다는 경고는 제목을 고치라고 하지 않고, 학생 명부와 번호 명부를 따로 관리하면 따로 첨부하라고 알려요(2026-12-24 R13)', async () => {
+    const { preview } = await attach('이름\t학교\n가나\t가학교\n');
+    assert.ok(preview.includes(NO_PHONE), preview);
+    assert.doesNotMatch(preview, /휴대폰/);
+    assert.match(preview, /따로 첨부해 주세요/);
+  });
+
+  it('이름이 앞 줄과 같아 건너뛴 줄은 줄마다 되풀이하지 않고 줄 번호를 모아 한 줄로 알려요(2026-12-24 R12)', async () => {
+    const { preview } = await attach('이름\t휴대폰\n가나\t010-1111-2222\n가나\t010-3333-4444\n다라\t010-5555-6666\n가나\t010-7777-8888\n다라\t010-9999-0000\n');
+    assert.equal(preview.split('위 줄과 이름이 같아 건너뜁니다.').length - 1, 1, preview);
+    assert.match(preview, /3, 5, 6번째 줄: 위 줄과 이름이 같아 건너뜁니다\./);
+    assert.match(preview, /읽지 못한 줄 3개/);
+  });
+
+  it('이름이 같아 건너뛰는 줄이 하나뿐이면 "N번째 줄:" 모양 그대로예요', async () => {
+    const { preview } = await attach('이름\t휴대폰\n가나\t010-1111-2222\n가나\t010-3333-4444\n');
+    assert.match(preview, /3번째 줄: 위 줄과 이름이 같아 건너뜁니다\./);
   });
 
   it('학생 줄이 하나도 없을 때의 안내는 위쪽 5줄 안의 제목 줄을 말해요', async () => {
@@ -1918,6 +1943,192 @@ describe('화면 — 명단 파일 결과 팝업', { skip: BROWSER ? false : 'Ch
     const fit = await popup(`(() => { const r = d.getBoundingClientRect(); const b = document.getElementById('roster-apply').getBoundingClientRect(); const body = document.getElementById('roster-result'); return { rows: d.querySelectorAll('tbody tr').length, inside: r.top >= 0 && r.bottom <= innerHeight, applyShown: b.top >= 0 && b.bottom <= innerHeight, scrolls: body.scrollHeight > body.clientHeight }; })()`);
     assert.deepEqual(fit, { rows: 60, inside: true, applyShown: true, scrolls: true });
     await board.evaluate(`document.getElementById('paste-dialog').close()`);
+  });
+
+  it('화면에 스크립트 오류가 없어요', () => {
+    assert.deepEqual(errors, []);
+  });
+});
+
+describe('화면 — 명단 파일 삭제 단추', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
+  let server;
+  let api;
+  let browser;
+  let profileDir;
+  let board;
+  const errors = [];
+  const FILE = '이름\t휴대폰\t반\n가나\t010-1111-2222\t3시 타임\n다라\t01033334444\t4시 타임\n';
+  const CLEAR = '#roster-clear';
+
+  // 목적: 화면 안 단추를 실제 마우스 입력(CDP)으로 한 번 누릅니다.
+  // 이유: 사용자가 누르는 길로 시험해야 합니다(CLAUDE > Testing). 모달 창이 가린 단추는 눌러지지 않아 그것도 드러납니다.
+  // 방법: 단추 가운데 좌표를 구해 mousePressed와 mouseReleased를 보냅니다.
+  const press = async (selector) => {
+    const spot = await board.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await board.send('Input.dispatchMouseEvent', { type, x: spot.x, y: spot.y, button: 'left', clickCount: 1 });
+    }
+    await wait(300);
+  };
+  // 브라우저의 확인 창은 시험이 대신 답하게 바꿔 끼우고, 물은 글을 window.__asked에 남깁니다.
+  const answer = (yes) => board.evaluate(`{ window.__asked = null; window.confirm = (m) => { window.__asked = m; return ${yes}; }; }`);
+  const view = () => board.evaluate(`({
+    shown: (() => { const b = document.querySelector('${CLEAR}'); return Boolean(b) && !b.hidden && b.getBoundingClientRect().width > 0; })(),
+    preview: document.getElementById('paste-preview').textContent,
+    result: document.getElementById('roster-result').textContent,
+    popup: document.getElementById('roster-result-dialog').open,
+    apply: document.getElementById('roster-apply').disabled,
+    rows: pastedRows,
+    unresolved: pastedUnresolved,
+    input: document.getElementById('roster-input').value,
+  })`);
+  const closePopup = () => board.evaluate(`document.querySelector('#roster-result-dialog [data-close]').click()`);
+
+  before(async () => {
+    server = await startServer();
+    api = clients(server.port);
+    profileDir = makeTempDir();
+    browser = await startBrowser(profileDir);
+    board = await openTab(browser.port, `http://localhost:${server.port}/`, { width: 1366, height: 768, mobile: false }, errors);
+  });
+
+  after(async () => {
+    board?.close();
+    if (browser) {
+      browser.child.kill();
+      await wait(500);
+    }
+    await server.stop();
+    removeDir(server.dir);
+    try {
+      removeDir(profileDir);
+    } catch {
+      // 브라우저가 프로필 파일을 늦게 놓을 때가 있습니다. 임시 폴더라 남아도 해가 없습니다.
+    }
+  });
+
+  it('파일을 고르기 전에는 단추가 보이지 않고, 고르면 "파일 고르기" 옆 파일 상자 안에 "삭제"가 나타나요', async () => {
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    const before = await view();
+    assert.equal(before.shown, false, '빈 상자에는 "파일 고르기"만 있어요');
+    assert.equal(await board.evaluate(`document.querySelectorAll('#roster-drop ${CLEAR}').length`), 1, '단추는 명단 파일 상자 안에 있어요');
+    await dropRoster(board, '명단.txt', FILE);
+    assert.equal((await view()).shown, true);
+    const place = await board.evaluate(`(() => { const p = document.getElementById('roster-pick').getBoundingClientRect(); const c = document.querySelector('${CLEAR}').getBoundingClientRect(); return { text: document.querySelector('${CLEAR}').textContent, rightOfPick: c.left >= p.right, sameRow: Math.abs((c.top + c.bottom) / 2 - (p.top + p.bottom) / 2) < 8 }; })()`);
+    assert.deepEqual(place, { text: '삭제', rightOfPick: true, sameRow: true });
+  });
+
+  it('팝업이 떠 있는 동안에는 삭제 단추가 눌러지지 않고, 팝업을 닫으면 눌러져요', async () => {
+    await answer(false);
+    await press(CLEAR);
+    assert.equal(await board.evaluate('window.__asked'), null, '모달 팝업이 가린 단추는 눌리지 않아요');
+    await closePopup();
+    assert.equal((await view()).popup, false);
+  });
+
+  it('누르면 지우기 전에 묻고, 취소하면 아무것도 바뀌지 않아요', async () => {
+    const before = await view();
+    await answer(false);
+    await press(CLEAR);
+    const asked = await board.evaluate('window.__asked');
+    assert.match(asked, /명단 파일과 읽은 결과를 화면에서 지울까요/);
+    assert.match(asked, /이미 '적용하기'로 넣은 학생은 그대로 있어요/);
+    assert.deepEqual(await view(), before);
+    assert.equal((await api.teacher('/api/state')).json.students.length, 0);
+  });
+
+  it('확인하면 미리보기, 읽은 표, 적용하기, 고른 파일을 모두 비우고 단추도 사라져요', async () => {
+    await answer(true);
+    await press(CLEAR);
+    assert.deepEqual(await view(), { shown: false, preview: '', result: '', popup: false, apply: true, rows: null, unresolved: 0, input: '' });
+    assert.equal(await board.evaluate(`document.getElementById('roster-reopen')`), null);
+    assert.equal(await board.evaluate(`document.getElementById('paste-dialog').open`), true, '명단 넣기 창은 그대로 열려 있어요');
+    assert.equal((await api.teacher('/api/state')).json.students.length, 0, '학생은 들어가지 않았어요');
+  });
+
+  it('삭제한 뒤 같은 파일을 다시 골라도 읽혀요', async () => {
+    const dir = makeTempDir();
+    try {
+      const file = path.join(dir, '고른 명단.txt');
+      fs.writeFileSync(file, FILE);
+      const { result } = await board.send('Runtime.evaluate', { expression: `document.getElementById('roster-input')` });
+      await board.send('DOM.enable');
+      await board.send('DOM.getDocument');
+      for (let round = 0; round < 2; round++) {
+        await board.send('DOM.setFileInputFiles', { files: [file], objectId: result.result.objectId });
+        await wait(700);
+        const read = await view();
+        assert.match(read.preview, /읽은 파일: 고른 명단\.txt · 학생 2명/, `${round + 1}번째`);
+        assert.equal(read.shown, true);
+        await closePopup();
+        await answer(true);
+        await press(CLEAR);
+        assert.equal((await view()).preview, '');
+      }
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it('번호를 고르는 상자와 아직 고르지 않은 줄 수도 함께 비워요', async () => {
+    await dropRoster(board, '명단.txt', '이름\t휴대폰\n사아\t010-1111-2222 / 010-3333-4444\n자차\t010-5555-6666\n');
+    const before = await view();
+    assert.equal(before.unresolved, 1);
+    assert.equal(await board.evaluate(`document.querySelectorAll('#roster-result fieldset').length`), 1);
+    await closePopup();
+    await answer(true);
+    await press(CLEAR);
+    assert.deepEqual(await view(), { shown: false, preview: '', result: '', popup: false, apply: true, rows: null, unresolved: 0, input: '' });
+    assert.equal(await board.evaluate(`document.querySelectorAll('#roster-result fieldset').length`), 0);
+  });
+
+  it('삭제한 뒤에는 서버로 명단 요청이 가지 않아요', async () => {
+    await board.evaluate(`{ window.__imports = 0; const original = window.fetch; window.fetch = (url, options) => { if (String(url).includes('/api/import/')) window.__imports += 1; return original(url, options); }; }`);
+    await dropRoster(board, '명단.txt', FILE);
+    assert.equal(await board.evaluate('window.__imports'), 1, '읽을 때는 미리보기를 한 번 불러요');
+    await closePopup();
+    await answer(true);
+    await press(CLEAR);
+    await wait(1000);
+    assert.equal(await board.evaluate('window.__imports'), 1, '삭제한 뒤에는 더 부르지 않아요');
+  });
+
+  it('서버 답을 기다리는 중에 삭제하면, 늦게 온 결과가 팝업을 다시 열지 않아요', async () => {
+    await board.evaluate(`{ const original = window.fetch; window.fetch = (url, options) => (String(url).includes('/api/import/preview') ? new Promise((resolve) => setTimeout(resolve, 1500)).then(() => original(url, options)) : original(url, options)); }`);
+    await dropRoster(board, '명단.txt', FILE);
+    assert.equal((await view()).shown, true, '읽는 중에도 단추가 보여요');
+    assert.equal((await view()).popup, false, '아직 결과가 오지 않았어요');
+    await answer(true);
+    await press(CLEAR);
+    await wait(2000);
+    assert.deepEqual(await view(), { shown: false, preview: '', result: '', popup: false, apply: true, rows: null, unresolved: 0, input: '' });
+  });
+
+  it('읽을 수 없는 파일을 골랐을 때도 단추가 보이고, 삭제하면 안내 글이 사라져요', async () => {
+    await board.go(`http://localhost:${server.port}/`);
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    await dropRoster(board, '깨진 명단.xlsx', 'not a zip file');
+    const broken = await view();
+    assert.equal(broken.shown, true);
+    assert.match(broken.preview, /엑셀 파일을 읽을 수 없습니다/);
+    await answer(true);
+    await press(CLEAR);
+    assert.deepEqual(await view(), { shown: false, preview: '', result: '', popup: false, apply: true, rows: null, unresolved: 0, input: '' });
+  });
+
+  it('이미 "적용하기"로 넣은 학생은 삭제해도 그대로예요', async () => {
+    await dropRoster(board, '명단.txt', FILE);
+    await board.evaluate(`document.getElementById('roster-apply').click()`);
+    await wait(800);
+    const names = () => api.teacher('/api/state').then((r) => r.json.students.map((s) => s.name));
+    assert.deepEqual(await names(), ['가나', '다라']);
+    assert.equal((await view()).shown, false, '적용하면 창이 닫히고 단추도 사라져요');
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    await dropRoster(board, '명단.txt', '이름\t휴대폰\n마바\t010-7777-8888\n');
+    await closePopup();
+    await answer(true);
+    await press(CLEAR);
+    assert.deepEqual(await names(), ['가나', '다라']);
   });
 
   it('화면에 스크립트 오류가 없어요', () => {
