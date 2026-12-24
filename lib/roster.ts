@@ -60,7 +60,7 @@ export function cleanClassIds(value: unknown): number[] {
 
 // 목적: 붙여넣은 명단 행을 검사해, 추가할 학생, 번호나 반을 바꿀 학생, 그대로 둘 학생, 시트에 없는 학생, 읽지 못한 행을 나눕니다. 저장은 하지 않습니다.
 // 이유: 저장 전에 미리보기를 보여 주고(DEC-12), 적용할 때도 같은 계산을 다시 써서 미리보기와 결과가 어긋나지 않게 합니다. 다시 붙여넣으면 기존 학생의 반과 번호를 바꾸되 빈칸은 그대로 둡니다(2026-12-14 "가"안, 2026-12-16 답).
-// 방법: 행은 [이름, 번호, 반] 문자열 배열입니다. 시트 안에서 겹친 이름과 형식이 틀린 행은 사유와 함께 모읍니다. 같은 이름의 재원생이 하나면 채워진 칸 중 다른 값만 바꿀 것으로 두고, 둘 이상이면 고를 수 없어 읽지 못한 행으로 둡니다. 퇴원생은 바꾸지 않습니다(2026-12-16 답). 시트에 이름이 없는 재원생은 알리기만 합니다. 학생 수와 반 수 한도를 넘으면 "상태와 맞지 않음" 업무 오류입니다.
+// 방법: 행은 [이름, 번호, 반] 문자열 배열입니다. 반 칸은 쉼표로만 나눕니다. `5시-7:30(화/목)`처럼 이름 안의 `/`는 구분이 아니라 이름의 일부입니다(2026-12-25 R10). 시트 안에서 겹친 이름과 형식이 틀린 행은 사유와 함께 모읍니다. 같은 이름의 재원생이 하나면 채워진 칸 중 다른 값만 바꿀 것으로 두고, 둘 이상이면 고를 수 없어 읽지 못한 행으로 둡니다. 퇴원생은 바꾸지 않습니다(2026-12-16 답). 시트에 이름이 없는 재원생은 알리기만 합니다. 학생 수와 반 수 한도를 넘으면 "상태와 맞지 않음" 업무 오류입니다.
 export function planImport(rows: unknown): ImportPlan {
   const db = getDb();
   if (!Array.isArray(rows) || rows.length === 0) throw invalid('붙여넣은 명단이 없습니다.');
@@ -95,7 +95,7 @@ export function planImport(rows: unknown): ImportPlan {
         return;
       }
       const phone = cleanPhone(cells[1] ?? '');
-      const classNames = [...new Set((cells[2] ?? '').split(/[,/]/).map((n) => n.trim()).filter(Boolean))]
+      const classNames = [...new Set((cells[2] ?? '').split(',').map((n) => n.trim()).filter(Boolean))]
         .map((n) => cleanName(n, CLASS_NAME_MAX));
       const student = enrolled[0];
       if (student) {

@@ -116,6 +116,20 @@ describe('서버 API', () => {
       assert.equal((await api.teacher('/api/state')).json.students.length, 0);
     });
 
+    it('반 칸은 쉼표로만 나누고, 반 이름 안의 /는 그대로 둬요(2026-12-25 R10)', async () => {
+      const preview = (await api.teacher('/api/import/preview', { rows: [
+        ['가하', '', '5시-7:30(화/목)'],
+        ['나하', '', '3시 타임, 5시-6:30(월/수/금)'],
+        ['다하', '', '화/목반 , 3시 타임'],
+      ] })).json.preview;
+      assert.deepEqual(preview.add.map((a) => a.classNames), [
+        ['5시-7:30(화/목)'],
+        ['3시 타임', '5시-6:30(월/수/금)'],
+        ['화/목반', '3시 타임'],
+      ]);
+      assert.equal((await api.teacher('/api/state')).json.students.length, 0, '미리보기는 저장하지 않아요');
+    });
+
     it('적용하면 학생과 반이 생기고, 다시 붙여넣어도 늘지 않아요', async () => {
       const applied = (await api.teacher('/api/import/apply', { rows })).json;
       assert.equal(applied.imported.added, 5);
