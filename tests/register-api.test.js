@@ -198,6 +198,47 @@ describe('첨부와 현황판 상태', () => {
   });
 });
 
+// 2026-12-25 R9 나: 현황판의 학원 명부 "제거"(/api/register/detach). 엑셀 파일 자체는 건드리지 않습니다
+describe('명부 떼기', () => {
+  beforeEach(() => fresh());
+
+  it('force는 없거나 true/false여야 해요', async () => {
+    for (const force of ['yes', 1, null, [], {}]) {
+      await assert.rejects(teacher.registerDetach(force), isKind('invalid'), JSON.stringify(force));
+    }
+    assert.ok(store.getDb().register, '잘못된 요청은 아무것도 떼지 않아요');
+  });
+
+  it('확인할 칸이 남으면 막고, 그래도 떼기는 떼며, 알림은 비우고 고르던 후보는 그대로 둬요', async () => {
+    const f = placeFile(DESK, '다른 명부.xlsx');
+    await filepick.findRegister(f.name, f.size, f.mtimeMs, null);
+    const before = fs.readFileSync(f.file);
+    const blocked = await teacher.registerDetach(undefined);
+    assert.deepEqual(blocked, { blocked: true, unwritten: 2, reason: null });
+    assert.equal(teacher.teacherState(Date.now()).register.file, '학원 명부.xlsx');
+    const forced = await teacher.registerDetach(true);
+    assert.deepEqual(forced, { blocked: false, unwritten: 2, reason: null });
+    const state = teacher.teacherState(Date.now()).register;
+    assert.equal(state.file, null);
+    assert.deepEqual([state.pending, state.written, state.carried, state.cells, state.newStudents, state.unplaced], [null, null, false, [], [], []]);
+    assert.deepEqual(state.candidates.map((c) => c.file), ['다른 명부.xlsx'], '고르던 후보는 그대로예요');
+    assert.ok(before.equals(fs.readFileSync(f.file)));
+    assert.throws(() => teacher.registerPlace(6, '초', '초3'), isKind('conflict'), '떼고 나면 명부가 필요한 동작은 먼저 첨부하라고 해요');
+  });
+
+  it('명부가 없을 때와 두 번째 요청은 아무것도 하지 않아요', async () => {
+    await teacher.registerDetach(true);
+    await store.flush();
+    const saved = fs.readFileSync(process.env.DATA_FILE, 'utf8');
+    for (const force of [true, false, undefined]) {
+      assert.deepEqual(await teacher.registerDetach(force), { blocked: false, unwritten: 0, reason: null });
+    }
+    await store.flush();
+    assert.equal(fs.readFileSync(process.env.DATA_FILE, 'utf8'), saved);
+    assert.equal(JSON.parse(saved).register, null);
+  });
+});
+
 describe('새 학생, 부·학년, 충돌 칸', () => {
   beforeEach(() => fresh());
 
@@ -279,7 +320,7 @@ describe('새 학생, 부·학년, 충돌 칸', () => {
 });
 
 describe('명부 경로 서버', () => {
-  const ROUTES = ['pick', 'find', 'attach', 'cancel', 'students', 'place', 'resolve'].map((r) => `/api/register/${r}`);
+  const ROUTES = ['pick', 'find', 'attach', 'cancel', 'students', 'place', 'resolve', 'detach'].map((r) => `/api/register/${r}`);
   let sandbox;
   let server;
   let api;
@@ -348,5 +389,23 @@ describe('명부 경로 서버', () => {
     const records = await api.teacher(`/api/records?month=${FIXTURE_DATE.slice(0, 7)}`);
     assert.deepEqual(records.json.days[FIXTURE_DATE][1], [{ in: '15:10', out: '17:00' }]);
     assert.equal((await api.teacher('/api/register/place', { id: 6, side: '초', grade: '중1' })).status, 400);
+  });
+
+  it('떼기는 확인할 칸이 있으면 막고, 그래도 떼기를 받으면 떼며, 두 번 와도 같아요', async () => {
+    assert.equal((await api.teacher('/api/register/detach', { force: 'yes' })).status, 400);
+    const blocked = await api.teacher('/api/register/detach', {});
+    assert.equal(blocked.status, 200);
+    assert.equal(blocked.json.detach.blocked, true);
+    assert.ok(blocked.json.detach.unwritten >= 1);
+    assert.equal(blocked.json.register.file, '학원 명부.xlsx', '막히면 떼지 않아요');
+    for (let i = 0; i < 2; i++) {
+      const res = await api.teacher('/api/register/detach', { force: true });
+      assert.equal(res.status, 200);
+      assert.equal(res.json.register.file, null);
+      assert.equal(res.json.detach.blocked, false);
+    }
+    const state = (await api.teacher('/api/state')).json;
+    assert.deepEqual([state.register.cells, state.register.newStudents, state.register.unplaced], [[], [], []]);
+    assert.ok(fs.existsSync(register), '엑셀 파일은 그대로 있어요');
   });
 });

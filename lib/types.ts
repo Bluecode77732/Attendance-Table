@@ -108,6 +108,13 @@ export interface RegisterView {
   unplaced: number[];
 }
 
+// 명부 떼기(/api/register/detach)의 결과. 응답에 teacherState와 함께 detach로 실립니다(R9 나, 2026-12-25)
+export interface RegisterDetachResult {
+  blocked: boolean; // true면 쓰지 못한 칸이 남아 떼지 않았습니다. 교사가 "그래도 떼기"(force)를 보내야 뗍니다
+  unwritten: number; // 결정할 때 명부에 쓰지 못하고 밀려 있던 칸 수
+  reason: RegisterReason | null; // 마지막 쓰기가 실패한 까닭. 실패가 아니라 확인을 기다리는 칸만 남았으면 null
+}
+
 export type VisitStatus = 'absent' | 'in' | 'out';
 
 export interface TodayStatus {

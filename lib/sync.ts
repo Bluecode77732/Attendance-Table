@@ -16,7 +16,7 @@ import {
 } from './register.ts';
 import { getDb, persist } from './store.ts';
 import { localDate, localTime } from './time.ts';
-import type { RegisterReason, RegisterStatus, Visit } from './types.ts';
+import type { RegisterDetachResult, RegisterLink, RegisterReason, RegisterStatus, Visit } from './types.ts';
 import { openWorkbook, readCell, saveWorkbook, type Workbook } from './workbook.ts';
 
 // 쓰기 하나에서 명부에 쓰거나 맞다고 본 칸. 쓰기가 끝난 뒤 pending과 기록을 이것으로 정리합니다
@@ -112,6 +112,47 @@ export function attachRegister(file: string, now: number): void {
   rosterDue = true;
   clearTimer('retry');
   persist();
+}
+
+// 목적: 첨부한 명부를 앱에서 뗍니다. 원장의 엑셀 파일과 명부 백업은 건드리지 않습니다.
+// 이유: 현황판의 "제거"입니다(R9 나, 2026-12-25 개발자 요청). 다시 첨부하면 그날부터 시작하고(결정 4), 떼면 아직 쓰지 못한 칸은 명부에 들어가지 않으므로 먼저 한 번 씁니다. 도는 쓰기를 두고 떼면 떼기 뒤에도 임시 파일이 원장의 파일로 rename됩니다(재현, 2026-12-25).
+// 방법: 명부가 없으면 아무것도 하지 않아 같은 요청이 두 번 와도 결과가 같습니다. force가 아니고 밀린 칸이 있으면 requestWrite를, 아니면 도는 쓰기만 limitMs까지 기다립니다. 기다린 뒤 명부가 그사이 바뀌었으면 그만두고, 아니면 await 없이 이어서 정합니다. force가 아닌데 쓰지 못한 칸이 남았으면 떼지 않고 칸 수와 마지막 실패 까닭을 돌려주며 타이머는 그대로 둡니다. 떼기는 db.register를 비우고, 알림 상태, 고른 자리, 켜질 때 밀렸던 칸, rosterDue, again, 두 타이머를 모두 비운 뒤 persist합니다. 학생과 기록은 그대로입니다.
+export async function detachRegister(force: boolean, limitMs: number): Promise<RegisterDetachResult> {
+  const link = getDb().register;
+  if (!link) return { blocked: false, unwritten: 0, reason: null };
+  const settling = !force && pendingCount(link) > 0 ? requestWrite() : running;
+  if (settling) {
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, limitMs);
+    });
+    try {
+      await Promise.race([settling, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (getDb().register !== link) return { blocked: false, unwritten: 0, reason: null };
+  const unwritten = pendingCount(link);
+  const reason = status.failure?.reason ?? null;
+  if (!force && unwritten > 0) return { blocked: true, unwritten, reason };
+  getDb().register = null;
+  status = emptyStatus();
+  placements.clear();
+  startupKeys = null;
+  rosterDue = false;
+  again = false;
+  clearTimer('idle');
+  clearTimer('retry');
+  persist();
+  return { blocked: false, unwritten, reason };
+}
+
+// 목적: 명부에 아직 쓰지 못하고 밀려 있는 칸의 수를 셉니다.
+// 이유: 떼기가 쓸 것이 남았는지 보고, 현황판에 몇 칸을 잃는지 알립니다.
+// 방법: 날짜마다 학생 항목 수를 더합니다. 확인을 기다리는 칸(충돌 등)도 밀린 채로 남아 있어 함께 셉니다.
+function pendingCount(link: RegisterLink): number {
+  return Object.values(link.pending).reduce((sum, day) => sum + Object.keys(day).length, 0);
 }
 
 // 목적: 기록이 바뀐 칸을 밀린 칸으로 표시합니다. persist는 부른 쪽에서 합니다.

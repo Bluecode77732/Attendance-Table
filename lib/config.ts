@@ -49,6 +49,7 @@ export const REGISTER_YEAR_MAX = 2099;
 export const REGISTER_IDLE_MS = 300_000; // 등하원이 이만큼 새로 찍히지 않으면 밀린 칸을 명부에 씁니다(결정 15)
 export const REGISTER_RETRY_MS = 60_000; // 쓰지 못했으면 이만큼 뒤 다시 씁니다(결정 16). 횟수 한도는 두지 않습니다(2026-12-19 결정)
 export const REGISTER_SHUTDOWN_MS = 5_000; // 꺼질 때 명부 쓰기를 기다리는 시간. 추정값입니다. 콘솔 창을 닫으면 Windows가 약 10초 뒤 프로세스를 끝냅니다(결정 18)
+export const REGISTER_DETACH_WAIT_MS = 5_000; // 명부를 뗄 때 도는 쓰기와 마지막 쓰기를 기다리는 시간. 추정값입니다. 이 시간이 지나면 기다리지 않습니다(R9 나, 2026-12-25)
 export const REGISTER_FILE_MAX = 20_000_000; // 이보다 큰 명부는 읽지 않습니다. 추정값이고, 지금 명부는 약 49KB입니다
 export const REGISTER_BACKUP_KEEP = 8; // 주 1회 명부 백업을 이만큼 둡니다(결정 19)
 export const REGISTER_BACKUP_LAST = '명부-직전.xlsx'; // 쓰기 직전마다 덮어쓰는 백업(결정 19)

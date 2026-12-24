@@ -3,7 +3,7 @@
 // 근거: 이 동작들이 HTTP 처리(switch) 안에 섞여 있던 것을 server.js를 나누면서 꺼냈습니다(DEC-14). http.ts는 받고 알리기만 합니다.
 
 import path from 'node:path';
-import { PORT, MAX_STUDENTS, MAX_CLASSES, MAX_VISITS_PER_DAY, CLASS_NAME_MAX, ACADEMY_NAME_MAX, PAGE_CLOSE_GRACE_MS, MAX_OPEN_PAGES, PAGE_ID_RE, DATE_RE } from './config.ts';
+import { PORT, MAX_STUDENTS, MAX_CLASSES, MAX_VISITS_PER_DAY, CLASS_NAME_MAX, ACADEMY_NAME_MAX, PAGE_CLOSE_GRACE_MS, MAX_OPEN_PAGES, PAGE_ID_RE, DATE_RE, REGISTER_DETACH_WAIT_MS } from './config.ts';
 import { conflict, invalid } from './errors.ts';
 import { getDb, getRev, getSaveError, isPlainObject, persist } from './store.ts';
 import { localDate } from './time.ts';
@@ -14,7 +14,7 @@ import * as network from './network.ts';
 import * as sync from './sync.ts';
 import * as filepick from './filepick.ts';
 import { gradeRank, nameKey, visitTimes } from './register.ts';
-import type { RegisterStatus, RegisterView, Student, TeacherState } from './types.ts';
+import type { RegisterDetachResult, RegisterStatus, RegisterView, Student, TeacherState } from './types.ts';
 
 export { planImport as previewImport } from './roster.ts';
 export { monthRecords, monthXlsx, editRecords } from './records.ts';
@@ -115,6 +115,15 @@ export function registerAttach(index: unknown, now: number): void {
 // 방법: filepick의 후보를 비웁니다. 몇 번 와도 결과가 같습니다.
 export function registerCancel(): void {
   filepick.clearCandidates();
+}
+
+// 목적: 첨부한 학원 명부를 앱에서 뗍니다. 원장의 엑셀 파일은 그대로입니다.
+// 이유: 현황판의 "제거"입니다(R9 나). 떼면 아직 쓰지 못한 칸은 명부에 들어가지 않고 다시 첨부하면 그날부터 시작하므로, 먼저 한 번 쓰고 쓰지 못하면 교사에게 "그래도 떼기"를 묻습니다(2026-12-25 개발자 답).
+// 방법: force는 없거나 true/false여야 합니다(없으면 false). 뗄지 정하는 일은 sync.detachRegister가 맡고, 여기서는 결과를 필드별로 새로 만들어 돌려줍니다. 명부가 없거나 이미 뗐으면 아무것도 하지 않습니다.
+export async function registerDetach(force: unknown): Promise<RegisterDetachResult> {
+  if (force !== undefined && typeof force !== 'boolean') throw invalid('떼는 방법이 올바르지 않습니다.');
+  const result = await sync.detachRegister(force === true, REGISTER_DETACH_WAIT_MS);
+  return { blocked: result.blocked, unwritten: result.unwritten, reason: result.reason };
 }
 
 // 목적: 새 학생 확인 창의 결과를 적용합니다. 명부에만 있는 학생을 새로 더하거나, 이름이 바뀐 학생으로 이어 이름을 바꿉니다.

@@ -1493,6 +1493,100 @@ describe('화면 — 학원 명부', { skip: BROWSER ? false : 'Chrome이나 Edg
   });
 });
 
+// 2026-12-25 R9 나: 학원 명부 상자의 "제거". 첨부 상태가 바뀌므로 위 시험과 서버와 브라우저를 따로 씁니다
+describe('화면 — 학원 명부 제거', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
+  let sandbox;
+  let register;
+  let server;
+  let api;
+  let browser;
+  let profileDir;
+  let board;
+  const errors = [];
+  const FIRST = '학원 명부를 떼어요. 먼저 쓰지 못한 시각을 명부에 쓰고 떼어요. 엑셀 파일은 그대로이고, 다시 첨부하면 그날부터 시작해요.';
+  const SECOND = '명부에 쓰지 못한 시각이 2칸 남았어요(확인이 필요한 칸이 있어요). 그래도 떼면 이 시각은 명부에 들어가지 않아요. 그래도 떼시겠어요?';
+
+  before(async () => {
+    sandbox = makeTempDir();
+    ({ register } = registerFixture(sandbox));
+    server = await startServer({ dataFile: path.join(sandbox, 'data.json') });
+    api = clients(server.port);
+    for (let i = 0; i < 50 && !(await api.teacher('/api/state')).json.register.newStudents.length; i++) await wait(100);
+    profileDir = makeTempDir();
+    browser = await startBrowser(profileDir);
+    board = await openTab(browser.port, `http://localhost:${server.port}/`, { width: 1920, height: 1080, mobile: false }, errors);
+    await wait(1000);
+  });
+
+  after(async () => {
+    board?.close();
+    if (browser) {
+      browser.child.kill();
+      await wait(500);
+    }
+    await server?.stop();
+    removeDir(sandbox);
+    try {
+      removeDir(profileDir);
+    } catch {
+      // 브라우저가 프로필 파일을 늦게 놓을 때가 있습니다. 임시 폴더라 남아도 해가 없습니다.
+    }
+  });
+
+  const status = () => board.evaluate(`document.getElementById('register-status').textContent`);
+  const fileLine = () => board.evaluate(`{ const p = document.querySelector('#register-status p'); ({ text: p.textContent, buttons: [...p.querySelectorAll('button')].map((b) => b.textContent) }); }`);
+  const answers = (list) => board.evaluate(`{ window.askedConfirm = []; window.answers = ${JSON.stringify(list)}; window.confirm = (text) => { window.askedConfirm.push(text); return window.answers.shift(); }; }`);
+  const asked = () => board.evaluate(`window.askedConfirm`);
+  const clickRemove = () => board.evaluate(`[...document.querySelectorAll('#register-status button')].find((b) => b.textContent === '제거').click()`);
+  const toast = () => board.evaluate(`document.getElementById('toast').textContent`);
+
+  it('첨부한 파일 이름 줄 끝에 "제거"가 있어요', async () => {
+    await board.evaluate(`document.getElementById('open-paste').click()`);
+    assert.deepEqual(await fileLine(), { text: '첨부한 파일: 학원 명부.xlsx제거', buttons: ['제거'] });
+  });
+
+  it('첫 질문에서 취소하면 아무것도 바뀌지 않아요', async () => {
+    const before = fs.readFileSync(register);
+    await answers([false]);
+    await clickRemove();
+    await wait(800);
+    assert.deepEqual(await asked(), [FIRST]);
+    assert.equal((await api.teacher('/api/state')).json.register.file, '학원 명부.xlsx');
+    assert.ok((await status()).includes('첨부한 파일: 학원 명부.xlsx'));
+    assert.ok(before.equals(fs.readFileSync(register)));
+  });
+
+  it('확인할 칸이 남아 막히면 칸 수와 까닭을 묻고, 취소하면 그대로예요', async () => {
+    await answers([true, false]);
+    await clickRemove();
+    await wait(1000);
+    assert.deepEqual(await asked(), [FIRST, SECOND]);
+    assert.equal((await api.teacher('/api/state')).json.register.file, '학원 명부.xlsx');
+    assert.ok((await status()).includes('첨부한 파일: 학원 명부.xlsx'));
+  });
+
+  it('둘 다 확인하면 떼고, 상자는 처음으로 돌아가며 엑셀 파일은 그대로예요', async () => {
+    const before = fs.readFileSync(register);
+    await answers([true, true]);
+    await clickRemove();
+    await wait(1200);
+    assert.deepEqual(await asked(), [FIRST, SECOND]);
+    assert.equal(await toast(), '학원 명부를 뗐어요.');
+    const text = await status();
+    assert.ok(text.includes('아직 첨부한 파일이 없어요.'), text);
+    for (const gone of ['첨부한 파일:', '시각이 다른 칸', '새 학생', '줄 없는 학생', '제거']) assert.ok(!text.includes(gone), `${gone}이 남아 있어요: ${text}`);
+    const state = (await api.teacher('/api/state')).json;
+    assert.equal(state.register.file, null);
+    assert.deepEqual([state.register.cells, state.register.newStudents, state.register.unplaced, state.register.pending], [[], [], [], null]);
+    assert.ok(before.equals(fs.readFileSync(register)));
+    assert.equal(state.students.length, 6, '학생은 그대로예요');
+  });
+
+  it('화면에 스크립트 오류가 없어요', () => {
+    assert.deepEqual(errors, []);
+  });
+});
+
 // 2026-12-23 요청 1: 명부를 엑셀로 연 채 꺼져 쓰지 못한 기록을 다시 켜자마자 몰아서 쓰면, 현황판 가운데에 큰 안내를 띄웁니다(개발자 답 (다))
 describe('화면 — 다시 켠 뒤 학원 명부 안내', { skip: BROWSER ? false : 'Chrome이나 Edge가 없어요' }, () => {
   let sandbox;

@@ -28,6 +28,16 @@ const REGISTER_FAILURE = {
   unsupported: (since) => `학원 명부 일지에 출석부가 다루지 못하는 내용(수식, 그림, 조건부 서식 등)이 있어요(${since}부터). 그 내용을 지우거나 다른 시트로 옮겨 주세요.`,
 };
 
+// 명부를 떼려는데 쓰지 못한 칸이 남았을 때 둘째 질문에 넣는 까닭(R9 나). null은 실패가 아니라 확인을 기다리는 칸만 남은 경우입니다
+const DETACH_REASON = {
+  locked: '엑셀에 열려 있어요',
+  missing: '명부 파일을 찾을 수 없거나 바꿀 수 없어요',
+  damaged: '명부 파일을 열 수 없어요',
+  layout: '날짜 일지 양식을 찾지 못했어요',
+  unsupported: '명부에 출석부가 다루지 못하는 내용이 있어요',
+  none: '확인이 필요한 칸이 있어요',
+};
+
 // 첨부 후보 파일을 쓸 수 없는 까닭
 const CANDIDATE_PROBLEM = {
   missing: '이 파일을 읽을 수 없어요.',
@@ -1576,7 +1586,7 @@ function openPaste() {
   openDialog(pasteDialog, drawRegister);
 }
 
-// 목적: 명단 넣기 창의 학원 명부 자리(첨부한 파일, 파일 고르기, 후보, 밀린 쓰기, 확인할 것)를 그립니다.
+// 목적: 명단 넣기 창의 학원 명부 자리(첨부한 파일과 "제거", 파일 고르기, 후보, 밀린 쓰기, 확인할 것)를 그립니다.
 // 이유: 원장은 이 창에서 명부를 첨부하고(결정 20), 시각이 다른 칸을 어느 쪽으로 맞출지 고릅니다(2026-12-18 질문 2). 파일 선택 창은 작업 표시줄 단추가 없어, 가려지면 Alt+Tab으로 찾게 안내합니다(2026-12-20 시험).
 // 방법: 명부 상태가 지난번과 같으면 다시 그리지 않아, 누르는 사이에 버튼이 바뀌지 않습니다(drawDevices와 같은 까닭). 버튼에는 data-act와 필요한 값을 두고, 누르기는 onRegisterClick이 받습니다. 글은 모두 textContent로 넣습니다.
 function drawRegister() {
@@ -1602,7 +1612,8 @@ function drawRegister() {
     Object.assign(b.dataset, data);
     return b;
   };
-  line(reg.file ? `첨부한 파일: ${reg.file}` : '아직 첨부한 파일이 없어요.', 'strong');
+  const fileLine = line(reg.file ? `첨부한 파일: ${reg.file}` : '아직 첨부한 파일이 없어요.', 'strong');
+  if (reg.file) fileLine.append(button('제거', 'detach'));
   if (reg.picking) line('파일 선택 창이 열려 있어요. 창에서 파일을 골라 주세요. 창이 보이지 않으면 Alt 키를 누른 채 Tab 키를 눌러 주세요.');
   if (reg.candidates.length) {
     line(reg.candidates.length > 1 ? '같은 파일이 여러 곳에 있어요. 첨부할 파일을 골라 주세요.' : '이 파일을 첨부할까요?', 'strong');
@@ -1637,14 +1648,16 @@ function drawRegister() {
   registerStatusEl.replaceChildren(...lines);
 }
 
-// 목적: 학원 명부 자리의 버튼(첨부하기, 취소, 출석부 시각으로, 명부 시각으로, 확인하기, 부·학년 고르기)을 처리합니다.
+// 목적: 학원 명부 자리의 버튼(첨부하기, 취소, 제거, 출석부 시각으로, 명부 시각으로, 확인하기, 부·학년 고르기)을 처리합니다.
 // 이유: 버튼이 상태에 따라 새로 그려지므로 이벤트 위임으로 받습니다.
-// 방법: data-act로 나눠 서버에 보내거나 창을 엽니다. 명부 칸이 비어 있는데 "명부 시각으로"를 고르면 그날 기록이 지워지므로 confirm으로 한 번 묻습니다.
+// 방법: data-act로 나눠 서버에 보내거나 창을 엽니다. 명부 칸이 비어 있는데 "명부 시각으로"를 고르면 그날 기록이 지워지므로 confirm으로 한 번 묻습니다. 제거는 detachRegister가 맡습니다.
 async function onRegisterClick(event) {
   const b = event.target.closest('button[data-act]');
   if (!b) return;
   const what = b.dataset.act;
-  if (what === 'attach') {
+  if (what === 'detach') {
+    detachRegister();
+  } else if (what === 'attach') {
     if (await act('/api/register/attach', { index: Number(b.dataset.index) })) showToast('학원 명부를 첨부했어요.', 4000, 'info');
   } else if (what === 'cancel') {
     act('/api/register/cancel', {});
@@ -1659,6 +1672,20 @@ async function onRegisterClick(event) {
   } else if (what === 'place') {
     openPlace(state.register.unplaced);
   }
+}
+
+// 목적: 첨부한 학원 명부를 앱에서 뗍니다. 엑셀 파일은 그대로입니다.
+// 이유: 현황판의 "제거"입니다(R9 나, 2026-12-25). 되돌릴 방법이 없고(다시 첨부하면 그날부터 시작), 쓰지 못한 시각은 명부에 들어가지 않으므로 잃는 것을 먼저 묻습니다(개발자 답 (다)).
+// 방법: 첫 confirm 뒤 force 없이 /api/register/detach를 보냅니다. 서버가 먼저 한 번 쓰고, 쓰지 못한 칸이 남아 막으면 칸 수와 까닭을 넣은 둘째 confirm을 띄워 확인하면 force로 다시 보냅니다. 서버의 detach.blocked가 거짓일 때만 "뗐어요"를 알립니다(이미 뗀 요청이 겹쳐 와도 같습니다).
+async function detachRegister() {
+  if (!confirm('학원 명부를 떼어요. 먼저 쓰지 못한 시각을 명부에 쓰고 떼어요. 엑셀 파일은 그대로이고, 다시 첨부하면 그날부터 시작해요.')) return;
+  let data = await act('/api/register/detach', {});
+  if (data && data.detach.blocked) {
+    const why = DETACH_REASON[data.detach.reason || 'none'];
+    if (!confirm(`명부에 쓰지 못한 시각이 ${data.detach.unwritten}칸 남았어요(${why}). 그래도 떼면 이 시각은 명부에 들어가지 않아요. 그래도 떼시겠어요?`)) return;
+    data = await act('/api/register/detach', { force: true });
+  }
+  if (data && !data.detach.blocked) showToast('학원 명부를 뗐어요.', 4000, 'info');
 }
 
 // 목적: 첨부 자리에 놓은 파일을 서버에 찾게 합니다.

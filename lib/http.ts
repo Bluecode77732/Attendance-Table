@@ -193,6 +193,7 @@ async function handleTeacher(req: IncomingMessage, res: ServerResponse, url: URL
     case '/api/register/students': teacher.registerStudents(body.add, body.link); break;
     case '/api/register/place': teacher.registerPlace(body.id, body.side, body.grade); break;
     case '/api/register/resolve': teacher.registerResolve(body.date, body.id, body.keep); break;
+    case '/api/register/detach': extra = { detach: await teacher.registerDetach(body.force) }; break;
     default:
       throw new HttpError(404, '없는 API입니다.');
   }
