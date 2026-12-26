@@ -116,7 +116,7 @@ export function attachRegister(file: string, now: number): void {
 
 // 목적: 첨부한 명부를 앱에서 뗍니다. 원장의 엑셀 파일과 명부 백업은 건드리지 않습니다.
 // 이유: 현황판의 "제거"입니다(R9 나, 2026-12-25 개발자 요청). 다시 첨부하면 그날부터 시작하고(결정 4), 떼면 아직 쓰지 못한 칸은 명부에 들어가지 않으므로 먼저 한 번 씁니다. 도는 쓰기를 두고 떼면 떼기 뒤에도 임시 파일이 원장의 파일로 rename됩니다(재현, 2026-12-25).
-// 방법: 명부가 없으면 아무것도 하지 않아 같은 요청이 두 번 와도 결과가 같습니다. force가 아니고 밀린 칸이 있으면 requestWrite를, 아니면 도는 쓰기만 limitMs까지 기다립니다. 기다린 뒤 명부가 그사이 바뀌었으면 그만두고, 아니면 await 없이 이어서 정합니다. force가 아닌데 쓰지 못한 칸이 남았으면 떼지 않고 칸 수와 마지막 실패 까닭을 돌려주며 타이머는 그대로 둡니다. 떼기는 db.register를 비우고, 알림 상태, 고른 자리, 켜질 때 밀렸던 칸, rosterDue, again, 두 타이머를 모두 비운 뒤 persist합니다. 학생과 기록은 그대로입니다.
+// 방법: 명부가 없으면 아무것도 하지 않아 같은 요청이 두 번 와도 결과가 같습니다. force가 아니고 밀린 칸이 있으면 requestWrite를, 아니면 도는 쓰기만 limitMs까지 기다립니다. 기다린 뒤 명부가 그사이 바뀌었으면 그만두고, 아니면 await 없이 이어서 정합니다. force가 아닌데 쓰지 못한 칸이 남았으면 떼지 않고 칸 수와 남은 까닭(blockedReason)을 돌려주며 타이머는 그대로 둡니다. 떼기는 db.register를 비우고, 알림 상태, 고른 자리, 켜질 때 밀렸던 칸, rosterDue, again, 두 타이머를 모두 비운 뒤 persist합니다. 학생과 기록은 그대로입니다.
 export async function detachRegister(force: boolean, limitMs: number): Promise<RegisterDetachResult> {
   const link = getDb().register;
   if (!link) return { blocked: false, unwritten: 0, reason: null };
@@ -134,8 +134,8 @@ export async function detachRegister(force: boolean, limitMs: number): Promise<R
   }
   if (getDb().register !== link) return { blocked: false, unwritten: 0, reason: null };
   const unwritten = pendingCount(link);
+  if (!force && unwritten > 0) return { blocked: true, unwritten, reason: blockedReason(link) };
   const reason = status.failure?.reason ?? null;
-  if (!force && unwritten > 0) return { blocked: true, unwritten, reason };
   getDb().register = null;
   status = emptyStatus();
   placements.clear();
@@ -146,6 +146,18 @@ export async function detachRegister(force: boolean, limitMs: number): Promise<R
   clearTimer('retry');
   persist();
   return { blocked: false, unwritten, reason };
+}
+
+// 목적: 떼기를 막은 칸이 왜 남았는지 정합니다.
+// 이유: 아직 쓰는 중이거나 쓰는 사이에 기록이 바뀐 것은 다시 누르면 써지는데, 확인할 칸이 있다고 알리면 교사가 현황판에서 없는 칸을 찾게 됩니다(2026-12-26 떼기 검토 결함 2, 3).
+// 방법: 도는 쓰기가 있으면 앞선 실패가 있어도 writing입니다(결과가 아직 정해지지 않음). 실패가 있으면 그 까닭이고, 확인할 칸(cells)에도 줄 없는 학생(unplaced)에도 없는 밀린 칸이 하나라도 있으면 added, 모두 그 안에 있으면 null입니다.
+function blockedReason(link: RegisterLink): RegisterDetachResult['reason'] {
+  if (running) return 'writing';
+  if (status.failure) return status.failure.reason;
+  const held = new Set(status.cells.map((c) => `${c.date}:${c.id}`));
+  const added = Object.entries(link.pending).some(([date, day]) =>
+    Object.keys(day).some((id) => !held.has(`${date}:${id}`) && !status.unplaced.includes(Number(id))));
+  return added ? 'added' : null;
 }
 
 // 목적: 명부에 아직 쓰지 못하고 밀려 있는 칸의 수를 셉니다.
@@ -281,9 +293,10 @@ function clearTimer(which: 'idle' | 'retry'): void {
 }
 
 // 목적: 쓰기가 실패한 이유와 처음 실패한 시각을 남깁니다. 엑셀이 잡고 있으면 1분 뒤 다시 씁니다.
-// 이유: 현황판이 무엇을 고치면 되는지 알려야 하고(2026-12-17 질문 2), 엑셀을 닫으면 곧 써져야 합니다(결정 16). 횟수에 한도를 두지 않기로 했습니다(2026-12-19 결정).
-// 방법: 처음 실패한 시각은 성공할 때까지 그대로 두고 이유만 바꿉니다. 켜진 뒤 첫 쓰기가 실패했으면 나중에 써도 큰 안내는 띄우지 않으므로 startupKeys를 비웁니다(2026-12-23 요청 1, 개발자 답 (다)). locked면 retryTimer를 겁니다. 다른 이유는 다음 기록 변경이나 시작 때 다시 씁니다.
+// 이유: 현황판이 무엇을 고치면 되는지 알려야 하고(2026-12-17 질문 2), 엑셀을 닫으면 곧 써져야 합니다(결정 16). 횟수에 한도를 두지 않기로 했습니다(2026-12-19 결정). 떼기가 기다리는 시간을 넘긴 쓰기는 뗀 뒤에 실패할 수 있는데, 그 실패를 남기면 첨부한 명부가 없는데도 안내가 뜨고 지울 길이 없습니다(2026-12-26 떼기 검토 결함 1).
+// 방법: 첨부한 명부가 없으면 아무것도 남기지 않습니다. 처음 실패한 시각은 성공할 때까지 그대로 두고 이유만 바꿉니다. 켜진 뒤 첫 쓰기가 실패했으면 나중에 써도 큰 안내는 띄우지 않으므로 startupKeys를 비웁니다(2026-12-23 요청 1, 개발자 답 (다)). locked면 retryTimer를 겁니다. 다른 이유는 다음 기록 변경이나 시작 때 다시 씁니다.
 function fail(reason: RegisterReason): void {
+  if (!getDb().register) return;
   status.failure = { since: status.failure?.since ?? localTime(Date.now()), reason };
   startupKeys = null;
   if (reason !== 'locked') return;

@@ -28,7 +28,7 @@ const REGISTER_FAILURE = {
   unsupported: (since) => `학원 명부 일지에 출석부가 다루지 못하는 내용(수식, 그림, 조건부 서식 등)이 있어요(${since}부터). 그 내용을 지우거나 다른 시트로 옮겨 주세요.`,
 };
 
-// 명부를 떼려는데 쓰지 못한 칸이 남았을 때 둘째 질문에 넣는 까닭(R9 나). null은 실패가 아니라 확인을 기다리는 칸만 남은 경우입니다
+// 명부를 떼려는데 쓰지 못한 칸이 남았을 때 둘째 질문에 넣는 까닭(R9 나). none은 서버의 null로, 실패도 도는 쓰기도 새로 바뀐 칸도 없이 확인을 기다리는 칸만 남은 경우입니다. writing과 added는 할 일이 달라 detachQuestion이 따로 씁니다
 const DETACH_REASON = {
   locked: '엑셀에 열려 있어요',
   missing: '명부 파일을 찾을 수 없거나 바꿀 수 없어요',
@@ -1676,16 +1676,24 @@ async function onRegisterClick(event) {
 
 // 목적: 첨부한 학원 명부를 앱에서 뗍니다. 엑셀 파일은 그대로입니다.
 // 이유: 현황판의 "제거"입니다(R9 나, 2026-12-25). 되돌릴 방법이 없고(다시 첨부하면 그날부터 시작), 쓰지 못한 시각은 명부에 들어가지 않으므로 잃는 것을 먼저 묻습니다(개발자 답 (다)).
-// 방법: 첫 confirm 뒤 force 없이 /api/register/detach를 보냅니다. 서버가 먼저 한 번 쓰고, 쓰지 못한 칸이 남아 막으면 칸 수와 까닭을 넣은 둘째 confirm을 띄워 확인하면 force로 다시 보냅니다. 서버의 detach.blocked가 거짓일 때만 "뗐어요"를 알립니다(이미 뗀 요청이 겹쳐 와도 같습니다).
+// 방법: 첫 confirm 뒤 force 없이 /api/register/detach를 보냅니다. 서버가 먼저 한 번 쓰고, 쓰지 못한 칸이 남아 막으면 칸 수와 까닭을 넣은 둘째 confirm(detachQuestion)을 띄워 확인하면 force로 다시 보냅니다. 서버의 detach.blocked가 거짓일 때만 "뗐어요"를 알립니다(이미 뗀 요청이 겹쳐 와도 같습니다).
 async function detachRegister() {
   if (!confirm('학원 명부를 떼어요. 먼저 쓰지 못한 시각을 명부에 쓰고 떼어요. 엑셀 파일은 그대로이고, 다시 첨부하면 그날부터 시작해요.')) return;
   let data = await act('/api/register/detach', {});
   if (data && data.detach.blocked) {
-    const why = DETACH_REASON[data.detach.reason || 'none'];
-    if (!confirm(`명부에 쓰지 못한 시각이 ${data.detach.unwritten}칸 남았어요(${why}). 그래도 떼면 이 시각은 명부에 들어가지 않아요. 그래도 떼시겠어요?`)) return;
+    if (!confirm(detachQuestion(data.detach))) return;
     data = await act('/api/register/detach', { force: true });
   }
   if (data && !data.detach.blocked) showToast('학원 명부를 뗐어요.', 4000, 'info');
+}
+
+// 목적: 쓰지 못한 칸이 남아 떼기가 막혔을 때 띄울 둘째 질문을 만듭니다.
+// 이유: 아직 쓰는 중이거나 쓰는 사이에 기록이 바뀐 것이면, 취소하고 다시 누르기만 해도 그 시각이 명부에 들어갑니다. 쓰는 중에 떼면 시각이 들어갔는지 앱이 알 수 없으므로 "들어가지 않아요"라고 하지 않습니다(2026-12-26 떼기 검토 결함 2, 3).
+// 방법: 서버가 준 까닭(detach.reason)이 writing이나 added면 그 문장을, 아니면 DETACH_REASON의 까닭을 넣은 문장을 돌려줍니다.
+function detachQuestion({ reason, unwritten }) {
+  if (reason === 'writing') return `아직 명부에 쓰는 중이에요(남은 시각 ${unwritten}칸). 취소하고 잠시 뒤에 "제거"를 다시 눌러 주세요. 지금 떼면 이 시각은 명부에 들어갈 수도 있고 빠질 수도 있어요. 그래도 떼시겠어요?`;
+  if (reason === 'added') return `명부에 쓰는 사이에 기록이 바뀌어 시각이 ${unwritten}칸 남았어요. 취소하고 "제거"를 다시 누르면 이 시각도 써요. 그래도 떼면 이 시각은 명부에 들어가지 않아요. 그래도 떼시겠어요?`;
+  return `명부에 쓰지 못한 시각이 ${unwritten}칸 남았어요(${DETACH_REASON[reason || 'none']}). 그래도 떼면 이 시각은 명부에 들어가지 않아요. 그래도 떼시겠어요?`;
 }
 
 // 목적: 첨부 자리에 놓은 파일을 서버에 찾게 합니다.

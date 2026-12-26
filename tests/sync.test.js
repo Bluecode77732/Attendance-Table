@@ -629,9 +629,12 @@ describe('쓸 때', () => {
 
 // 2026-12-25 R9 나: 현황판의 학원 명부 "제거". 명부를 앱에서 떼고, 원장의 엑셀 파일은 건드리지 않습니다
 describe('명부 떼기', () => {
-  afterEach(() => {
+  const holds = []; // 붙잡아 둔 명부 파일 호출. 시험이 중간에 실패해도 다음 시험의 fresh()가 기다리지 않게 모두 풉니다
+  afterEach(async () => {
+    for (const hold of holds.splice(0)) hold.release();
     mock.restoreAll();
     mock.timers.reset();
+    await sync.requestWrite();
   });
 
   const EMPTY = { failure: null, written: null, carried: false, cells: [], newStudents: [], unplaced: [] };
@@ -645,6 +648,29 @@ describe('명부 떼기', () => {
   const lockExcel = () => {
     mock.method(fsp, 'rename', async () => { throw errno('EPERM'); });
     mock.method(fsp, 'open', async () => { throw errno('EBUSY'); });
+  };
+  // 명부 파일을 다루는 fs 호출을 붙잡아 둡니다. held는 붙잡힌 때, release(오류)는 그 오류로, release()는 원래대로 끝냅니다. data.json도 rename을 쓰므로 명부 경로만 붙잡습니다
+  const holdRegister = (name) => {
+    const original = fsp[name];
+    const hold = {};
+    hold.held = new Promise((resolve) => { hold.reached = resolve; });
+    const gate = new Promise((resolve) => { hold.release = resolve; });
+    mock.method(fsp, name, async (...args) => {
+      if (args.some((a) => String(a).startsWith(REGISTER))) {
+        hold.reached();
+        const error = await gate;
+        if (error) throw error;
+      }
+      return original(...args);
+    });
+    holds.push(hold);
+    return hold;
+  };
+  // 기다리는 시간의 한도가 없어지면 시험이 멈추지 않고 실패하게 합니다
+  const soon = (promise) => {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, 3_000, '3초 안에 돌아오지 않음'); });
+    return Promise.race([promise, late]).finally(() => clearTimeout(timer));
   };
 
   it('떼면 명부와 알림과 밀린 칸이 비고, 다시 켜도 없고, 두 번 불러도 같아요', async () => {
@@ -797,6 +823,78 @@ describe('명부 떼기', () => {
     assert.deepEqual(pending(), {}, '첨부한 날 앞 날짜는 쓰지 않아요');
     records.advanceVisit(student(3), at(next, 15, 0), true);
     assert.deepEqual(pending(), { [next]: { 3: [] } });
+  });
+
+  // 2026-12-26 떼기 검토의 결함 1
+  for (const [what, call, error] of [['바꿔 쓰기가 막힌', 'rename', 'EPERM'], ['파일을 찾지 못한', 'stat', 'ENOENT']]) {
+    it(`기다리는 시간을 넘겨 뗀 뒤에 ${what} 실패가 와도 알림이 남지 않아요`, async () => {
+      await fresh();
+      records.advanceVisit(student(1), at(D, 15, 0), true);
+      mock.method(fsp, 'open', async () => { throw errno('EBUSY'); });
+      const hold = holdRegister(call);
+      const writing = sync.requestWrite();
+      await hold.held;
+      assert.deepEqual(await soon(sync.detachRegister(true, 50)), { blocked: false, unwritten: 1, reason: null });
+      assert.deepEqual(sync.registerStatus(), EMPTY);
+      hold.release(errno(error));
+      await writing;
+      assert.deepEqual(sync.registerStatus(), EMPTY, '뗀 명부의 실패를 알리지 않아요');
+      assert.ok(!fs.existsSync(REGISTER + config.REGISTER_TMP_SUFFIX));
+    });
+  }
+
+  // 결함 2
+  it('기다리는 시간 안에 쓰기가 끝나지 않으면 아직 쓰는 중이라고 알리고, 끝난 뒤 다시 누르면 떼요', async () => {
+    await fresh();
+    records.advanceVisit(student(1), at(D, 15, 0), true);
+    lockExcel();
+    await sync.requestWrite();
+    assert.equal(sync.registerStatus().failure.reason, 'locked');
+    mock.restoreAll();
+    const hold = holdRegister('rename');
+    assert.deepEqual(await soon(sync.detachRegister(false, 50)), { blocked: true, unwritten: 1, reason: 'writing' }, '앞선 실패가 있어도 지금 쓰는 중이면 그렇게 알려요');
+    assert.ok(store.getDb().register, '떼지 않았어요');
+    hold.release();
+    await sync.requestWrite();
+    assert.deepEqual(await sync.detachRegister(false, 5_000), { blocked: false, unwritten: 0, reason: null });
+    assert.equal(await timeText(D, '가온'), '15:00');
+  });
+
+  // 결함 3
+  it('쓰는 사이에 기록이 바뀌어 남은 칸은 확인할 칸과 가려 알리고, 다시 누르면 쓰고 떼요', async () => {
+    await fresh();
+    records.advanceVisit(student(1), at(D, 15, 0), true);
+    const hold = holdRegister('rename');
+    const detaching = sync.detachRegister(false, 5_000);
+    await hold.held;
+    records.advanceVisit(student(2), at(D, 15, 1), true);
+    hold.release();
+    assert.deepEqual(await detaching, { blocked: true, unwritten: 1, reason: 'added' });
+    assert.deepEqual(sync.registerStatus().cells, [], '확인할 칸은 없어요');
+    assert.deepEqual(await sync.detachRegister(false, 5_000), { blocked: false, unwritten: 0, reason: null });
+    assert.equal(await timeText(D, '나래'), '15:01');
+  });
+
+  it('명부에 줄이 없는 학생의 칸만 남으면 새로 바뀐 칸이 아니라 확인할 칸으로 알려요', async () => {
+    await fresh({ names: [...NAMES, '새봄'] });
+    records.advanceVisit(student(11), at(D, 15, 0), true);
+    assert.deepEqual(await sync.detachRegister(false, 5_000), { blocked: true, unwritten: 1, reason: null });
+    assert.deepEqual(sync.registerStatus().unplaced, [11]);
+  });
+
+  // 결함 6
+  it('떼기가 기다리는 사이에 다시 첨부한 명부는 떼지 않아요', async () => {
+    await fresh();
+    records.advanceVisit(student(1), at(D, 15, 0), true);
+    const hold = holdRegister('rename');
+    void sync.requestWrite();
+    await hold.held;
+    const detaching = sync.detachRegister(true, 5_000);
+    const next = '2026-12-16';
+    sync.attachRegister(REGISTER, at(next, 9, 0));
+    hold.release();
+    assert.deepEqual(await detaching, { blocked: false, unwritten: 0, reason: null });
+    assert.equal(store.getDb().register?.since, next, '새로 첨부한 명부가 남아 있어요');
   });
 });
 

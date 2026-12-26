@@ -1561,9 +1561,38 @@ describe('화면 — 학원 명부 제거', { skip: BROWSER ? false : 'Chrome이
     await clickRemove();
     await wait(1000);
     assert.deepEqual(await asked(), [FIRST, SECOND]);
+    assert.notEqual(await toast(), '학원 명부를 뗐어요.', '떼지 않았으면 뗐다고 알리지 않아요');
     assert.equal((await api.teacher('/api/state')).json.register.file, '학원 명부.xlsx');
     assert.ok((await status()).includes('첨부한 파일: 학원 명부.xlsx'));
   });
+
+  // 2026-12-26 떼기 검토의 결함 2, 3. 5초를 넘기는 쓰기는 시험이 느려지므로, 떼기 요청의 응답만 바꿔 화면의 질문을 봅니다. 서버가 이 까닭을 돌려주는지는 tests/sync.test.js가 봅니다
+  for (const [reason, unwritten, question] of [
+    ['writing', 3, '아직 명부에 쓰는 중이에요(남은 시각 3칸). 취소하고 잠시 뒤에 "제거"를 다시 눌러 주세요. 지금 떼면 이 시각은 명부에 들어갈 수도 있고 빠질 수도 있어요. 그래도 떼시겠어요?'],
+    ['added', 1, '명부에 쓰는 사이에 기록이 바뀌어 시각이 1칸 남았어요. 취소하고 "제거"를 다시 누르면 이 시각도 써요. 그래도 떼면 이 시각은 명부에 들어가지 않아요. 그래도 떼시겠어요?'],
+  ]) {
+    it(`막힌 까닭이 ${reason}이면 취소하고 다시 누르라고 물어요`, async () => {
+      await board.evaluate(`{
+        const original = window.fetch;
+        window.detachCalls = 0;
+        window.restoreFetch = () => { window.fetch = original; };
+        window.fetch = async (path, options) => {
+          if (path !== '/api/register/detach') return original(path, options);
+          window.detachCalls += 1;
+          const state = await (await original('/api/state', { cache: 'no-store' })).json();
+          return new Response(JSON.stringify({ ...state, detach: { blocked: true, unwritten: ${unwritten}, reason: '${reason}' } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        };
+      }`);
+      await answers([true, false]);
+      await clickRemove();
+      await wait(800);
+      await board.evaluate(`window.restoreFetch()`);
+      assert.deepEqual(await asked(), [FIRST, question]);
+      assert.equal(await board.evaluate(`window.detachCalls`), 1, '취소하면 다시 보내지 않아요');
+      assert.notEqual(await toast(), '학원 명부를 뗐어요.');
+      assert.equal((await api.teacher('/api/state')).json.register.file, '학원 명부.xlsx');
+    });
+  }
 
   it('둘 다 확인하면 떼고, 상자는 처음으로 돌아가며 엑셀 파일은 그대로예요', async () => {
     const before = fs.readFileSync(register);

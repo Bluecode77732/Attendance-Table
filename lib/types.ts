@@ -112,7 +112,7 @@ export interface RegisterView {
 export interface RegisterDetachResult {
   blocked: boolean; // true면 쓰지 못한 칸이 남아 떼지 않았습니다. 교사가 "그래도 떼기"(force)를 보내야 뗍니다
   unwritten: number; // 결정할 때 명부에 쓰지 못하고 밀려 있던 칸 수
-  reason: RegisterReason | null; // 마지막 쓰기가 실패한 까닭. 실패가 아니라 확인을 기다리는 칸만 남았으면 null
+  reason: RegisterReason | 'writing' | 'added' | null; // 칸이 남은 까닭. 실패면 그 까닭, writing은 아직 쓰는 중, added는 쓰는 사이에 기록이 바뀐 칸이 있음, null은 확인을 기다리는 칸만 남음(2026-12-26). 뗐으면 마지막 실패의 까닭이나 null
 }
 
 export type VisitStatus = 'absent' | 'in' | 'out';
